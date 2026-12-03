@@ -10740,7 +10740,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-03 · #1322'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-03-b1322) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-03 · #1323'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-03-b1323) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -31405,6 +31405,15 @@ async function handleFotoUploadToDrive(e){
   if(!gdriveToken){showToast('Bitte zuerst mit Google Drive verbinden','error');return;}
   const folderId=_getDriveFotoFolderId();
   if(!folderId){showToast('Kein Drive-Ordner verknüpft','error');return;}
+  // einmal je Stapel fragen, in welchen Unterordner – nur wenn es etwas zu wählen gibt (_fuoBrauchtFrage)
+  let _fuoZiel={folderId:folderId,ordner:''};
+  if(typeof _fuoZielWaehlen==='function'){
+    const _fuoErzw=(typeof _fuoErzwungenBis==='number'&&Date.now()<_fuoErzwungenBis);
+    if(typeof _fuoErzwungenBis==='number')_fuoErzwungenBis=0;
+    const _fuoZ=await _fuoZielWaehlen(files.filter(f=>f.type.startsWith('image/')||_fileIsVideo(f)),folderId,_fuoErzw);
+    if(!_fuoZ)return;
+    _fuoZiel=_fuoZ;
+  }
   if(!taskFotos)taskFotos=[];
   for(const file of files){
     const _isImg=file.type.startsWith('image/');
@@ -31414,11 +31423,11 @@ async function handleFotoUploadToDrive(e){
     try{
       // b944: Der Fotoordner liegt oft tief – hier wird am haeufigsten gekuerzt.
       // b945: istBild=true – bei zehn Fotos will niemand zehnmal gefragt werden.
-      let _b944=(typeof _pamNamePassend==='function')?await _pamNamePassend(folderId,file.name):{name:file.name,gekuerzt:false,passt:true,unbekannt:true};
+      let _b944=(typeof _pamNamePassend==='function')?await _pamNamePassend(_fuoZiel.folderId,file.name):{name:file.name,gekuerzt:false,passt:true,unbekannt:true};
       if(typeof _pamNameFragen==='function')_b944=_pamNameFragen(_b944,file.name,true);
       if((_b944.gekuerzt||!_b944.passt)&&typeof _pamNameGekuerztMelden==='function')_pamNameGekuerztMelden(_b944,file.name);
       const body=new FormData();
-      body.append('metadata',new Blob([JSON.stringify({name:_b944.name,parents:[folderId]})],{type:'application/json'}));
+      body.append('metadata',new Blob([JSON.stringify({name:_b944.name,parents:[_fuoZiel.folderId]})],{type:'application/json'}));
       body.append('file',file,_b944.name);
       const r=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType',
         {method:'POST',headers:{Authorization:'Bearer '+gdriveToken},body});
@@ -31429,6 +31438,7 @@ async function handleFotoUploadToDrive(e){
         _desktopFotoBlobCache.set(meta.id,blobUrl);
         const thumbUrl=await _genLocalThumb(file);
         taskFotos.push({driveId:meta.id,name:meta.name||file.name,mimeType:meta.mimeType||file.type,caption:'',thumbnailLink:thumbUrl,ts:await _fotoTsFromFile(file)});
+        if(_fuoZiel.ordner)taskFotos[taskFotos.length-1].ordner=_fuoZiel.ordner;
         showToast('✓ '+file.name+' hochgeladen','success');
       }else{
         // b602: Vorher passierte hier gar nichts – die Datei lag in Drive, stand aber in
@@ -35419,6 +35429,8 @@ function renderFotoListDesktop(){
       +'<button class="btn-foto-copy" onclick="_pamFotosKopieren()" '+(selCount===0?'disabled style="opacity:.4"':'')+' title="Die gewählten Fotos als Kopie an eine andere Karte legen – die Originale bleiben hier">⧉ Kopie …</button>'
       // b936 (Stufe 2): die gewählten Fotos an eine andere Karte verschieben – Drive umhängen, kein Neu-Upload.
       +'<button class="btn-foto-move" onclick="_pamFotosVerschieben()" '+(selCount===0?'disabled style="opacity:.4"':'')+' title="Die gewählten Fotos an eine andere Karte verschieben – die Dateien werden in Google Drive in deren Foto-Ordner umgehängt; hier verschwinden sie">⇄ Verschieben …</button>'
+      // die gewählten Fotos in einen Unterordner des Foto-Ordners DIESER Karte umhängen – sie bleiben an der Karte.
+      +'<button class="btn-foto-move" onclick="_fuoFotosInUnterordner()" '+(selCount===0?'disabled style="opacity:.4"':'')+' title="Die gewählten Fotos in einen Unterordner des Foto-Ordners dieser Karte legen – die Dateien werden in Google Drive umgehängt, die Fotos bleiben an dieser Karte">📁 In Unterordner …</button>'
       +'<button class="btn-pdf-cancel" onclick="cancelFotoSelectMode()">Abbrechen</button>'
       +'</div>'
     :'';
@@ -53979,6 +53991,219 @@ async function _pamFotosVerschiebenAusfuehren(gewaehlt,quell,echt,zielFid){
   if(teil)showToast('⚠ Bei '+teil+' Foto(s) blieb die bemalte Fassung im alten Ordner liegen','warning',7000);
   if(fail)showToast('⚠ '+(fail!==1?(fail+' Fotos konnten nicht verschoben werden und bleiben hier'):'1 Foto konnte nicht verschoben werden und bleibt hier'),'error',7000);
 }
+// ══ Fotos beim Hochladen in einen Unterordner des Foto-Ordners legen · gewählte Fotos der Karte in einen Unterordner umhängen ══
+// Die Unterordner stehen in Google Drive; PAM liest sie vor jeder Frage frisch und legt einen neuen erst an, wenn es
+// keinen gleichnamigen gibt. Gefragt wird einmal je Stapel – und nur, wenn es etwas zu wählen gibt (_fuoBrauchtFrage).
+// ⛔ Am Foto wird `ordner` nur gesetzt, wenn ein Unterordner gewählt wurde. Der Weg „wie bisher“ bleibt Zeichen für Zeichen
+//    der alte: Datei in den Foto-Ordner, Eintrag ohne `ordner` (den trägt „🔄 Abgleichen“ nach).
+var _fuoErzwungenBis=0; // Menüpunkt „In einen Unterordner hochladen …“: die Frage kommt dann immer (gilt zwei Minuten)
+function _fuoIstKameraName(name){
+  return /^(IR|DC)_\d{3,6}\.jpe?g$/i.test(String(name||'').trim());
+}
+// Ordnername für Drive UND für das gespiegelte Windows-Laufwerk: keine dort verbotenen Zeichen, kein Punkt am Ende, höchstens 60 Zeichen.
+function _fuoNameSauber(n){
+  var s=String(n==null?'':n).replace(/[\\\/:*?"<>|\u0000-\u001f]+/g,' ').replace(/\s+/g,' ').trim().replace(/[. ]+$/,'');
+  if(s.length>60)s=s.slice(0,60).replace(/[. ]+$/,'');
+  return s;
+}
+function _fuoGleich(a,b){
+  return String(a||'').trim().toLocaleLowerCase('de')===String(b||'').trim().toLocaleLowerCase('de');
+}
+function _fuoBrauchtFrage(namen,unter,erzwungen){
+  if(erzwungen)return true;
+  if((unter||[]).length)return true;
+  return (namen||[]).some(_fuoIstKameraName);
+}
+// Vorwahl im Fenster: nur wenn ALLE Dateien wie Bilder der Wärmebildkamera heißen, steht die Wahl auf „Wärmebilder“.
+function _fuoVorwahl(namen,unter){
+  var n=(namen||[]);
+  var alleKamera=n.length>0&&n.every(_fuoIstKameraName);
+  if(!alleKamera)return {art:'wurzel',name:''};
+  var da=(unter||[]).filter(function(o){return /w(ä|ae|a)rmebild/i.test((o&&o.name)||'');})[0];
+  if(da)return {art:'ordner',name:da.name,id:da.id};
+  return {art:'neu',name:'Wärmebilder'};
+}
+async function _fuoUnterordnerLaden(rootId){
+  var liste=await _fotoDriveListe("'"+rootId+"' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false");
+  return (liste||[]).map(function(o){return {id:o.id,name:o.name||''};})
+    .filter(function(o){return o.id&&o.name;})
+    .sort(function(a,b){return a.name.localeCompare(b.name,'de');});
+}
+// Gibt den Unterordner zurück – den vorhandenen gleichen Namens (Groß/Klein egal), sonst einen neu angelegten.
+async function _fuoOrdnerSicher(rootId,name,unter){
+  var sauber=_fuoNameSauber(name);
+  if(!sauber)throw new Error('Der Ordnername ist leer');
+  var da=(unter||[]).filter(function(o){return _fuoGleich(o.name,sauber);})[0];
+  if(da)return {id:da.id,name:da.name,neu:false};
+  var r=await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name',{method:'POST',
+    headers:{Authorization:'Bearer '+gdriveToken,'Content-Type':'application/json'},
+    body:JSON.stringify({name:sauber,mimeType:'application/vnd.google-apps.folder',parents:[rootId]})});
+  if(r.status===401){if(typeof _handleDrive401==='function')_handleDrive401();throw new Error('Anmeldung bei Google Drive abgelaufen');}
+  if(!r.ok)throw new Error('Ordner anlegen HTTP '+r.status);
+  var j=await r.json().catch(function(){return null;});
+  if(!j||!j.id)throw new Error('Drive hat für den Ordner keine Kennung zurückgegeben');
+  return {id:j.id,name:j.name||sauber,neu:true};
+}
+// Das Fenster. o = {titel, hinweis, unter:[{id,name,anzahl}], wurzelText, wurzelZusatz, vorwahl:{art,name}, knopf}
+// Antwort: null (abgebrochen) · {art:'wurzel'} · {art:'ordner',id,name} · {art:'neu',name}
+function _fuoFrage(o){
+  return new Promise(function(fertig){
+    o=o||{};
+    var unter=o.unter||[];
+    var vw=o.vorwahl||{};
+    var alt=document.getElementById('fuoFenster');if(alt)alt.remove();
+    var w=document.createElement('div');
+    w.id='fuoFenster';
+    w.style.cssText='position:fixed;inset:0;z-index:1000090;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px;';
+    var zeileStil='display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px;font-size:13px;color:var(--text);cursor:pointer;';
+    var klein='font-size:11px;color:var(--text2);white-space:nowrap;';
+    var h='<div role="dialog" aria-modal="true" aria-labelledby="fuoTitel" style="background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:16px 18px;width:100%;max-width:460px;max-height:90vh;overflow:auto;box-shadow:0 10px 40px rgba(0,0,0,.35);">'
+      +'<div id="fuoTitel" style="font-size:16px;font-weight:700;margin-bottom:4px;">'+esc(o.titel||'Wohin?')+'</div>'
+      +(o.hinweis?'<div style="font-size:12px;color:var(--text2);margin-bottom:10px;line-height:1.4;">'+esc(o.hinweis)+'</div>':'<div style="height:8px;"></div>')
+      +'<label style="'+zeileStil+'"><input type="radio" name="fuoZiel" value="w"'+(vw.art==='wurzel'?' checked':'')+'>'
+        +'<span style="flex:1;">📁 '+esc(o.wurzelText||'Foto-Ordner der Karte')+'</span>'
+        +(o.wurzelZusatz?'<span style="'+klein+'">'+esc(o.wurzelZusatz)+'</span>':'')+'</label>';
+    unter.forEach(function(u,i){
+      var gewaehlt=(vw.art==='ordner'&&_fuoGleich(vw.name,u.name));
+      h+='<label style="'+zeileStil+'"><input type="radio" name="fuoZiel" value="o:'+i+'"'+(gewaehlt?' checked':'')+'>'
+        +'<span style="flex:1;overflow:hidden;text-overflow:ellipsis;">📂 '+esc(u.name)+'</span>'
+        +'<span style="'+klein+'">'+(u.anzahl?(u.anzahl+' in der Karte'):'')+'</span></label>';
+    });
+    h+='<label style="'+zeileStil+'border-style:dashed;"><input type="radio" name="fuoZiel" value="n"'+(vw.art==='neu'?' checked':'')+'>'
+        +'<span>➕</span>'
+        +'<input type="text" id="fuoNeuName" maxlength="60" autocomplete="off" placeholder="Neuer Unterordner, z. B. Wärmebilder" value="'+esc(vw.art==='neu'?(vw.name||''):'')+'" '
+        +'style="flex:1;min-width:0;font-size:13px;padding:5px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg3);color:var(--text);"></label>'
+      +'<div id="fuoFehler" role="alert" style="display:none;font-size:12px;color:var(--red);margin-top:6px;"></div>'
+      +'<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">'
+        +'<button type="button" id="fuoAbbr" style="padding:7px 14px;border-radius:6px;border:1px solid var(--border);background:var(--bg3);color:var(--text);font-size:13px;cursor:pointer;">Abbrechen</button>'
+        +'<button type="button" id="fuoOk" style="padding:7px 14px;border-radius:6px;border:none;background:var(--accent);color:#fff;font-size:13px;font-weight:600;cursor:pointer;">'+esc(o.knopf||'Weiter')+'</button>'
+      +'</div></div>';
+    w.innerHTML=h;
+    var feld=w.querySelector('#fuoNeuName');
+    var fehlerEl=w.querySelector('#fuoFehler');
+    var fehler=function(t){fehlerEl.textContent=t||'';fehlerEl.style.display=t?'block':'none';};
+    var zu=function(erg){document.removeEventListener('keydown',taste,true);w.remove();fertig(erg);};
+    var ok=function(){
+      var r=w.querySelector('input[name="fuoZiel"]:checked');
+      var v=r?r.value:'';
+      if(v==='w'){zu({art:'wurzel'});return;}
+      if(v==='n'){
+        var nm=_fuoNameSauber(feld.value);
+        if(!nm){fehler('Bitte einen Namen für den neuen Unterordner eintragen.');feld.focus();return;}
+        zu({art:'neu',name:nm});return;
+      }
+      if(v.indexOf('o:')===0){var u=unter[Number(v.slice(2))];if(u){zu({art:'ordner',id:u.id,name:u.name});return;}}
+      fehler('Bitte erst ein Ziel anklicken.');
+    };
+    var taste=function(ev){
+      if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();zu(null);}
+      else if(ev.key==='Enter'){ev.preventDefault();ev.stopPropagation();ok();}
+    };
+    // Wer ins Namensfeld klickt oder tippt, meint „neuer Unterordner“.
+    var neuWaehlen=function(){var rn=w.querySelector('input[name="fuoZiel"][value="n"]');if(rn)rn.checked=true;fehler('');};
+    feld.addEventListener('focus',neuWaehlen);
+    feld.addEventListener('input',neuWaehlen);
+    w.addEventListener('change',function(){fehler('');});
+    w.querySelector('#fuoAbbr').addEventListener('click',function(){zu(null);});
+    w.querySelector('#fuoOk').addEventListener('click',ok);
+    document.addEventListener('keydown',taste,true);
+    document.body.appendChild(w);
+    try{if(vw.art==='neu'){feld.focus();feld.select();}else w.querySelector('#fuoOk').focus();}catch(e){}
+  });
+}
+// Vor dem Hochladen: wohin? Antwort null = abgebrochen, sonst {folderId, ordner} – ordner '' heißt „wie bisher“.
+async function _fuoZielWaehlen(files,rootId,erzwungen){
+  var namen=(files||[]).map(function(f){return (f&&f.name)||'';});
+  var n=namen.length;
+  if(!n)return {folderId:rootId,ordner:''};
+  var unter=[],lesbar=true;
+  try{unter=await _fuoUnterordnerLaden(rootId);}catch(e){lesbar=false;console.warn('[Unterordner] Unterordner lesen:',e);}
+  if(!lesbar){
+    if(erzwungen){showToast('⚠ Die Unterordner konnten nicht gelesen werden – es wurde nichts hochgeladen','error',8000);return null;}
+    if(namen.some(_fuoIstKameraName))showToast('⚠ Die Unterordner konnten nicht gelesen werden – die Bilder gehen in den Foto-Ordner der Karte','warning',7000);
+    return {folderId:rootId,ordner:''};
+  }
+  if(!_fuoBrauchtFrage(namen,unter,erzwungen))return {folderId:rootId,ordner:''};
+  var zaehl={};
+  ((typeof taskFotos!=='undefined'&&taskFotos)||[]).forEach(function(f){var k=((f&&f.ordner)||'').trim();if(k)zaehl[k]=(zaehl[k]||0)+1;});
+  var kam=namen.filter(_fuoIstKameraName).length;
+  var wahl=await _fuoFrage({
+    titel:'Wohin '+(n===1?'soll das Bild':'sollen die '+n+' Bilder')+'?',
+    hinweis:kam?((kam===n?'Die Dateinamen sehen':(kam+' von '+n+' Dateinamen sehen'))+' nach Wärmebildkamera aus (IR_… / DC_…).'):'',
+    unter:unter.map(function(u){return {id:u.id,name:u.name,anzahl:zaehl[u.name]||0};}),
+    wurzelText:'Foto-Ordner der Karte',wurzelZusatz:'wie bisher',
+    vorwahl:_fuoVorwahl(namen,unter),
+    knopf:(n===1?'1 Bild':(n+' Bilder'))+' hochladen'
+  });
+  if(!wahl){showToast('Abgebrochen – es wurde nichts hochgeladen','info',4000);return null;}
+  if(wahl.art==='wurzel')return {folderId:rootId,ordner:''};
+  if(wahl.art==='ordner')return {folderId:wahl.id,ordner:wahl.name};
+  try{
+    var neu=await _fuoOrdnerSicher(rootId,wahl.name,unter);
+    return {folderId:neu.id,ordner:neu.name};
+  }catch(e){
+    showToast('⚠ Der Unterordner „'+wahl.name+'“ konnte nicht angelegt werden ('+e.message+') – es wurde nichts hochgeladen','error',9000);
+    return null;
+  }
+}
+// Auswahl-Leiste „📁 In Unterordner …“: die gewählten eigenen Fotos dieser Karte in Drive umhängen (Weg wie b936, aber innerhalb der Karte).
+async function _fuoFotosInUnterordner(){
+  const gewaehlt=_pamFotosGewaehlt();
+  if(!gewaehlt.length){showToast('Keine Fotos gewählt','error');return;}
+  if(typeof gdriveToken==='undefined'||!gdriveToken){showToast('⚠ Bitte zuerst mit Google Drive verbinden (oben rechts: ☁️ Google Drive)','error',6000);return;}
+  const rootId=_getDriveFotoFolderId();
+  if(!rootId){showToast('⚠ Kein Foto-Ordner verknüpft – bitte unter „Ordner & Links" eintragen','error',6000);return;}
+  const mit=gewaehlt.filter(function(f){return f.driveId||f.editedDriveId;});
+  const ohne=gewaehlt.length-mit.length;
+  if(!mit.length){showToast('Die gewählten Fotos liegen nicht in Drive – Umhängen geht nur mit Drive-Fotos','warning',6000);return;}
+  let unter;
+  try{unter=await _fuoUnterordnerLaden(rootId);}
+  catch(e){showToast('⚠ Die Unterordner konnten nicht gelesen werden ('+e.message+') – es wurde nichts verschoben','error',8000);return;}
+  const zaehl={};
+  (taskFotos||[]).forEach(function(f){const k=((f&&f.ordner)||'').trim();if(k)zaehl[k]=(zaehl[k]||0)+1;});
+  const n=mit.length;
+  const wahl=await _fuoFrage({
+    titel:(n===1?'1 Foto':(n+' Fotos'))+' in welchen Ordner?',
+    hinweis:'Die Dateien werden in Google Drive umgehängt – kein neues Hochladen, die Aufnahmedaten bleiben. Die Fotos bleiben an dieser Karte.'
+      +(ohne?(' '+ohne+' Foto(s) ohne Drive-Datei bleiben, wo sie sind.'):''),
+    unter:unter.map(function(u){return {id:u.id,name:u.name,anzahl:zaehl[u.name]||0};}),
+    wurzelText:'Foto-Ordner der Karte',wurzelZusatz:'ohne Unterordner',
+    vorwahl:unter.length?{art:''}:{art:'neu',name:''},
+    knopf:'Verschieben'
+  });
+  if(!wahl)return;
+  let zielId='',zielName='';
+  try{
+    if(wahl.art==='wurzel'){
+      zielId=rootId;
+      try{zielName=await _mpOrdnerName(rootId);}catch(e){zielName='';}
+    }else if(wahl.art==='ordner'){zielId=wahl.id;zielName=wahl.name;}
+    else{const neu=await _fuoOrdnerSicher(rootId,wahl.name,unter);zielId=neu.id;zielName=neu.name;}
+  }catch(e){
+    showToast('⚠ Der Unterordner konnte nicht angelegt werden ('+e.message+') – es wurde nichts verschoben','error',9000);
+    return;
+  }
+  if(!zielId){showToast('⚠ Kein Ziel – es wurde nichts verschoben','error',6000);return;}
+  let ok=0,fail=0,teil=0;
+  showToast('⏳ Fotos werden umgehängt…','info',3000);
+  for(const f of mit){
+    const haupt=f.driveId||f.editedDriveId;
+    try{
+      await _pamFotoDriveUmhaengen(haupt,zielId);
+      if(f.editedDriveId&&f.editedDriveId!==haupt){
+        try{await _pamFotoDriveUmhaengen(f.editedDriveId,zielId);}catch(e){teil++;console.warn('[Unterordner] bemalte Fassung:',f.name,e);}
+      }
+      if(zielName)f.ordner=zielName;else delete f.ordner;
+      ok++;
+    }catch(e){console.warn('[Unterordner] Umhängen:',f.name,e);fail++;}
+  }
+  if(typeof cancelFotoSelectMode==='function')cancelFotoSelectMode();else renderFotoListDesktop();
+  if(ok)scheduleTaskFieldSave();
+  const wohin=(wahl.art==='wurzel')?'im Foto-Ordner der Karte':('im Unterordner „'+zielName+'“');
+  if(ok)showToast('✓ '+ok+' Foto'+(ok!==1?'s liegen':' liegt')+' jetzt '+wohin,'success',6000);
+  if(teil)showToast('⚠ Bei '+teil+' Foto(s) blieb die bemalte Fassung im alten Ordner liegen','warning',7000);
+  if(fail)showToast('⚠ '+(fail!==1?(fail+' Fotos konnten nicht verschoben werden und bleiben, wo sie sind'):'1 Foto konnte nicht verschoben werden und bleibt, wo es ist'),'error',7000);
+}
 // ══ b938: Mehrere Fotos auf einmal als Kopie an eine andere Karte – über die Auswahl-Leiste ══
 // Frank am 07.09.2026: „Ich kann aber nur ein Bild immer … kopieren." Die Einzelkopie im ⋯-Menü (b935)
 // bleibt; hier läuft dieselbe Kopie (Kern _emDateiKopieAnlegen, b928) über alle gewählten Fotos.
@@ -54035,7 +54260,8 @@ async function _pamFotosKopierenAusfuehren(fotos,quell,echt,zielFid){
 function _pamFotoHinzuEintraege(){
   return [
     {sym:'💻',text:'Von diesem Rechner hochladen',titel:'Dateien von diesem Rechner in den Foto-Ordner der Karte laden',tu:function(){triggerFotoUploadToDrive();}},
-    {sym:'🗂',text:'Aus dem Drive-Ordner wählen',titel:'Dateien, die schon im Foto-Ordner in Google Drive liegen, in die Karte holen',tu:function(){loadFotosFromDriveFolder();}}
+    {sym:'🗂',text:'Aus dem Drive-Ordner wählen',titel:'Dateien, die schon im Foto-Ordner in Google Drive liegen, in die Karte holen',tu:function(){loadFotosFromDriveFolder();}},
+    {sym:'📁',text:'In einen Unterordner hochladen …',titel:'Dateien von diesem Rechner hochladen und vorher wählen, in welchen Unterordner des Foto-Ordners sie kommen – auch einen neuen',tu:function(){_fuoErzwungenBis=Date.now()+120000;triggerFotoUploadToDrive();}}
   ];
 }
 function _pamFotoOrdnerEintraege(){
@@ -59419,12 +59645,19 @@ async function _handleFotoDrop(dt){
     setTimeout(()=>{const el=document.getElementById('tGD');if(el){el.focus();el.style.outline='2px solid var(--accent)';}},300);
     return;
   }
+  // einmal je Stapel fragen, in welchen Unterordner – nur wenn es etwas zu wählen gibt (_fuoBrauchtFrage)
+  let _fuoZiel={folderId:folderId,ordner:''};
+  if(typeof _fuoZielWaehlen==='function'){
+    const _fuoZ=await _fuoZielWaehlen(files,folderId,false);
+    if(!_fuoZ)return;
+    _fuoZiel=_fuoZ;
+  }
   showToast('📷 '+files.length+' Bild(er) werden hochgeladen…','info',3000);
   if(!taskFotos)taskFotos=[];
   for(const file of files){
     try{
       const body=new FormData();
-      body.append('metadata',new Blob([JSON.stringify({name:file.name,parents:[folderId]})],{type:'application/json'}));
+      body.append('metadata',new Blob([JSON.stringify({name:file.name,parents:[_fuoZiel.folderId]})],{type:'application/json'}));
       body.append('file',file,file.name);
       const r=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType',
         {method:'POST',headers:{Authorization:'Bearer '+gdriveToken},body});
@@ -59435,6 +59668,7 @@ async function _handleFotoDrop(dt){
         _desktopFotoBlobCache.set(meta.id,blobUrl);
         const thumbUrl=await _genLocalThumb(file);
         taskFotos.push({driveId:meta.id,name:meta.name||file.name,mimeType:meta.mimeType||file.type,caption:'',thumbnailLink:thumbUrl,ts:await _fotoTsFromFile(file)});
+        if(_fuoZiel.ordner)taskFotos[taskFotos.length-1].ordner=_fuoZiel.ordner;
         showToast('✓ '+file.name+' hochgeladen','success');
       }else{
         // b602: Vorher passierte hier gar nichts – die Datei lag in Drive, stand aber in
