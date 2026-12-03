@@ -10740,7 +10740,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-03 · #1323'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-03-b1323) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-03 · #1324'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-03-b1324) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -35431,6 +35431,8 @@ function renderFotoListDesktop(){
       +'<button class="btn-foto-move" onclick="_pamFotosVerschieben()" '+(selCount===0?'disabled style="opacity:.4"':'')+' title="Die gewählten Fotos an eine andere Karte verschieben – die Dateien werden in Google Drive in deren Foto-Ordner umgehängt; hier verschwinden sie">⇄ Verschieben …</button>'
       // die gewählten Fotos in einen Unterordner des Foto-Ordners DIESER Karte umhängen – sie bleiben an der Karte.
       +'<button class="btn-foto-move" onclick="_fuoFotosInUnterordner()" '+(selCount===0?'disabled style="opacity:.4"':'')+' title="Die gewählten Fotos in einen Unterordner des Foto-Ordners dieser Karte legen – die Dateien werden in Google Drive umgehängt, die Fotos bleiben an dieser Karte">📁 In Unterordner …</button>'
+      // die gewählten Fotos beschriften (Kürzel anklicken) – die Beschreibung kommt auch vorn in den Dateinamen.
+      +'<button class="btn-foto-move" onclick="_bskFotosBeschriften()" '+(selCount===0?'disabled style="opacity:.4"':'')+' title="Die gewählten Fotos beschriften – Kürzel anklicken statt tippen. Die Beschreibung steht danach am Foto und vorn im Dateinamen, damit sie auch im Ordner zu lesen ist">🏷 Beschriften …</button>'
       +'<button class="btn-pdf-cancel" onclick="cancelFotoSelectMode()">Abbrechen</button>'
       +'</div>'
     :'';
@@ -53733,6 +53735,9 @@ function _pamZeilenMenu(kopfText,eintraege,btn){
   document.body.appendChild(m);
   // Platzieren: unter dem Knopf, rechtsbündig. Passt es unten nicht mehr, klappt es nach oben.
   var r=btn&&btn.getBoundingClientRect?btn.getBoundingClientRect():null;
+  // Knopf und seine Lage beim Öffnen merken – daran misst _pamDokMenuZu, ob beim Rollen wirklich etwas gewandert ist.
+  m._pamKnopf=btn||null;
+  m._pamLage=r?{l:r.left,t:r.top,b:r.width,h:r.height}:null;
   if(r){
     var br=m.offsetWidth, ho=m.offsetHeight;
     var fb=window.innerWidth||0, fh=window.innerHeight||0;
@@ -53772,8 +53777,24 @@ function _pamDokMenuAussen(ev){
   _pamDokMenuZu();
 }
 function _pamDokMenuEsc(ev){if(ev&&ev.key==='Escape')_pamDokMenuZu();}
-function _pamDokMenuZu(){
+// Rollt oder zuckt irgendwo im Fenster etwas, während das Menü offen ist, bleibt es offen – solange der Knopf, an dem es
+// hängt, an seinem Platz steht. (Das Board stellt beim Neuzeichnen die Rollstellung seiner Spalten wieder her; das meldet
+// der Browser als „scroll“, obwohl sich im Kartenfenster nichts bewegt hat.) Wandert der Knopf oder ist er weg: bewegt.
+function _pamDokMenuBewegt(m){
+  try{
+    var k=m&&m._pamKnopf,a=m&&m._pamLage;
+    if(!k||!a||!k.getBoundingClientRect)return true;
+    if(!(a.b>0||a.h>0))return true;
+    if(document.body&&document.body.contains&&!document.body.contains(k))return true;
+    var r=k.getBoundingClientRect();
+    if(!r||!(r.width>0||r.height>0))return true;
+    return Math.abs(a.l-r.left)>2||Math.abs(a.t-r.top)>2||Math.abs(a.b-r.width)>2||Math.abs(a.h-r.height)>2;
+  }catch(e){return true;}
+}
+// Ohne Angabe gerufen: immer zu. Vom Rollen oder einer Größenänderung gerufen (ev): nur zu, wenn der Knopf gewandert ist.
+function _pamDokMenuZu(ev){
   var m=document.getElementById('pamDokZeilenMenu');
+  if(m&&ev&&(ev.type==='scroll'||ev.type==='resize')&&!_pamDokMenuBewegt(m))return;
   if(m&&m.parentNode)m.parentNode.removeChild(m);
   document.removeEventListener('mousedown',_pamDokMenuAussen);
   document.removeEventListener('keydown',_pamDokMenuEsc);
@@ -54203,6 +54224,301 @@ async function _fuoFotosInUnterordner(){
   if(ok)showToast('✓ '+ok+' Foto'+(ok!==1?'s liegen':' liegt')+' jetzt '+wohin,'success',6000);
   if(teil)showToast('⚠ Bei '+teil+' Foto(s) blieb die bemalte Fassung im alten Ordner liegen','warning',7000);
   if(fail)showToast('⚠ '+(fail!==1?(fail+' Fotos konnten nicht verschoben werden und bleiben, wo sie sind'):'1 Foto konnte nicht verschoben werden und bleibt, wo es ist'),'error',7000);
+}
+// ══ Gewählte Fotos beschriften: Kürzel anklicken statt tippen – die Beschreibung steht danach auch im Dateinamen ══
+// Die Beschreibung (caption) gilt in PAM. Damit sie auch im Ordner ohne PAM zu lesen ist, wird die Datei in Google Drive
+// umbenannt: <Beschreibung>_<ursprünglicher Name>. Der ursprüngliche Name bleibt hinten stehen (Kameranummer!) und wird
+// am Foto gemerkt (nameOrig) – wer neu beschriftet, tauscht den Vorsatz aus, statt einen zweiten davorzuhängen.
+// ⛔ Das Textfeld ist die einzige Wahrheit: die Kürzel-Knöpfe schalten nur Wörter im Text an und aus.
+var PAM_BSK_GRUPPEN=[
+  {titel:'Raum',woerter:[['WZ','Wohnzimmer'],['SchlZ','Schlafzimmer'],['KÜ','Küche'],['Bad','Bad'],['Flur','Flur'],['Treppenh.','Treppenhaus']]},
+  {titel:'Bauteil',woerter:[['AW','Außenwand'],['IW','Innenwand']]},
+  {titel:'Stelle',woerter:[['Innenecke','Innenecke'],['Außenecke','Außenecke']]}
+];
+var PAM_BSK_EIGENE_KEY='pam_foto_kuerzel_v1';
+var PAM_BSK_EIGENE_MAX=30;
+function _bskFesteWoerter(){
+  var a=[];
+  PAM_BSK_GRUPPEN.forEach(function(g){g.woerter.forEach(function(w){a.push(w[0]);});});
+  return a;
+}
+function _bskWortSauber(w){
+  return String(w==null?'':w).replace(/[,;\u0000-\u001f]+/g,' ').replace(/\s+/g,' ').trim().slice(0,30).trim();
+}
+function _bskEigeneLesen(){
+  try{
+    var a=JSON.parse(localStorage.getItem(PAM_BSK_EIGENE_KEY)||'[]');
+    if(!Array.isArray(a))return [];
+    var raus=[];
+    a.forEach(function(w){w=_bskWortSauber(w);if(w&&raus.indexOf(w)<0)raus.push(w);});
+    return raus.slice(0,PAM_BSK_EIGENE_MAX);
+  }catch(e){return [];}
+}
+function _bskEigeneSchreiben(liste){
+  try{localStorage.setItem(PAM_BSK_EIGENE_KEY,JSON.stringify((liste||[]).slice(0,PAM_BSK_EIGENE_MAX)));return true;}
+  catch(e){console.warn('[Beschriften] eigene Wörter merken:',e);return false;}
+}
+// Text → einzelne Wörter (getrennt durch Komma), ohne Leere und ohne Doppelte.
+function _bskTeile(text){
+  var raus=[];
+  String(text==null?'':text).split(',').forEach(function(t){
+    t=t.replace(/\s+/g,' ').trim();
+    if(t&&raus.indexOf(t)<0)raus.push(t);
+  });
+  return raus;
+}
+// Reihenfolge im Text: erst Raum, Bauteil, Stelle (wie in der Liste), dann die eigenen Wörter, zuletzt frei Getipptes.
+function _bskOrdnen(teile,eigene){
+  var fest=_bskFesteWoerter(),eig=eigene||[],raus=[];
+  fest.concat(eig).forEach(function(w){if(teile.indexOf(w)>=0&&raus.indexOf(w)<0)raus.push(w);});
+  teile.forEach(function(t){if(raus.indexOf(t)<0)raus.push(t);});
+  return raus;
+}
+function _bskUmschalten(text,wort,eigene){
+  var teile=_bskTeile(text),i=teile.indexOf(wort);
+  if(i>=0)teile.splice(i,1);else teile.push(wort);
+  return _bskOrdnen(teile,eigene).join(', ');
+}
+// Beschreibung → Stück für den Dateinamen: Wörter mit Unterstrich verbunden, nichts, was Windows oder Drive nicht mag,
+// keine Punkte („Treppenh.“ → „Treppenh“), sonst gäbe es Namen mit zwei Punkten oder einem Punkt vor dem Unterstrich.
+function _bskDateiTeil(text){
+  return _bskTeile(text).map(function(t){
+    return t.replace(/[\\\/:*?"<>|.\u0000-\u001f]+/g,' ').replace(/\s+/g,' ').trim().replace(/ /g,'-');
+  }).filter(function(t){return !!t;}).join('_').replace(/_+/g,'_');
+}
+// Der Name, den die Datei VOR dem ersten Beschriften hatte.
+function _bskUrName(f){
+  if(!f)return '';
+  if(f.nameOrig)return String(f.nameOrig);
+  var n=String(f.name||''),vor=_bskDateiTeil(f.caption||'');
+  if(vor&&n.length>vor.length+1&&n.indexOf(vor+'_')===0)return n.slice(vor.length+1);
+  return n;
+}
+// Neuer Dateiname. budget = wie viele Zeichen der Name im Ordner höchstens haben darf (0 = unbekannt, dann wird nicht gekürzt).
+// Gekürzt wird nur der Vorsatz – der ursprüngliche Name bleibt ganz. Passt gar kein Vorsatz mehr, bleibt der Name, wie er war.
+function _bskDateiName(text,urName,budget){
+  var ur=String(urName||''),vor=_bskDateiTeil(text);
+  if(!ur)return {name:ur,gekuerzt:false,ohne:true};
+  if(!vor)return {name:ur,gekuerzt:false,ohne:true};
+  var voll=vor+'_'+ur;
+  if(!(budget>0)||voll.length<=budget)return {name:voll,gekuerzt:false,ohne:false};
+  var platz=budget-ur.length-1;
+  if(platz<2)return {name:ur,gekuerzt:true,ohne:true};
+  var kurz=vor.slice(0,platz).replace(/[_\-]+$/,'');
+  if(!kurz)return {name:ur,gekuerzt:true,ohne:true};
+  return {name:kurz+'_'+ur,gekuerzt:true,ohne:false};
+}
+// Name der bemalten Fassung zu einem neuen Hauptnamen: <Rumpf>_bemalt.<Endung der bemalten Datei>
+function _bskBemaltName(hauptName,alterBemaltName){
+  var h=String(hauptName||''),p=h.lastIndexOf('.');
+  var rumpf=(p>0&&h.length-p<=6)?h.slice(0,p):h;
+  var a=String(alterBemaltName||''),q=a.lastIndexOf('.');
+  var endung=(q>0&&a.length-q<=6)?a.slice(q):'.jpg';
+  return rumpf+'_bemalt'+endung;
+}
+// Was mit einem Foto geschehen soll: {neu, aendern, grund}
+function _bskPlan(f,text,budget,nurText,mitDrive){
+  var jetzt=String((f&&f.name)||'');
+  if(nurText)return {neu:jetzt,aendern:false,grund:''};
+  if(!f||!(f.driveId||f.editedDriveId))return {neu:jetzt,aendern:false,grund:'keine Drive-Datei'};
+  if(!mitDrive)return {neu:jetzt,aendern:false,grund:'Drive nicht verbunden'};
+  var e=_bskDateiName(text,_bskUrName(f),budget);
+  if(e.ohne&&e.gekuerzt)return {neu:jetzt,aendern:false,grund:'Ordnerpfad zu lang'};
+  return {neu:e.name,aendern:e.name!==jetzt,grund:e.gekuerzt?'gekürzt':''};
+}
+// Das Fenster. o = {fotos:[…], budgetFuer:function(f)→Zahl, mitDrive:bool}  ·  Antwort: null oder {text, nurText}
+function _bskFrage(o){
+  return new Promise(function(fertig){
+    o=o||{};
+    var fotos=o.fotos||[],mitDrive=!!o.mitDrive;
+    var budgetFuer=(typeof o.budgetFuer==='function')?o.budgetFuer:function(){return 0;};
+    var eigene=_bskEigeneLesen();
+    var alt=document.getElementById('bskFenster');if(alt)alt.remove();
+    var w=document.createElement('div');
+    w.id='bskFenster';
+    w.style.cssText='position:fixed;inset:0;z-index:1000090;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px;';
+    var n=fotos.length;
+    var schon=fotos.filter(function(f){return String((f&&f.caption)||'').trim();});
+    var start='';
+    if(schon.length===n&&n>0){
+      var c0=String(fotos[0].caption||'').trim();
+      if(fotos.every(function(f){return String(f.caption||'').trim()===c0;}))start=c0;
+    }
+    var feldStil='font-size:13px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg3);color:var(--text);';
+    var knopfStil='padding:7px 14px;border-radius:6px;border:1px solid var(--border);background:var(--bg3);color:var(--text);font-size:13px;cursor:pointer;';
+    w.innerHTML='<div role="dialog" aria-modal="true" aria-labelledby="bskTitel" style="background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:16px 18px;width:100%;max-width:560px;max-height:92vh;overflow:auto;box-shadow:0 10px 40px rgba(0,0,0,.35);">'
+      +'<div id="bskTitel" style="font-size:16px;font-weight:700;margin-bottom:4px;">'+(n===1?'1 Foto':(n+' Fotos'))+' beschriften</div>'
+      +'<div style="font-size:12px;color:var(--text2);margin-bottom:10px;line-height:1.4;">Kürzel anklicken oder unten frei tippen. Die Beschreibung steht danach am Foto und vorn im Dateinamen.'
+        +(schon.length&&!start?(' <b>'+schon.length+' Foto'+(schon.length!==1?'s haben':' hat')+' schon eine Beschreibung – sie wird ersetzt.</b>'):'')+'</div>'
+      +'<div id="bskGruppen"></div>'
+      +'<div style="display:flex;gap:6px;align-items:center;margin:2px 0 10px 76px;">'
+        +'<input type="text" id="bskNeuWort" maxlength="30" autocomplete="off" placeholder="Eigenes Wort, z. B. Fensterlaibung" style="flex:1;min-width:0;'+feldStil+'font-size:12px;padding:4px 8px;">'
+        +'<button type="button" id="bskNeuKnopf" style="'+knopfStil+'padding:4px 10px;font-size:12px;" title="Das Wort kommt in die Zeile „Eigene Wörter“ und steht dann bei jeder Karte zur Auswahl">+ merken</button>'
+      +'</div>'
+      +'<label for="bskText" style="display:block;font-size:12px;color:var(--text2);margin-bottom:3px;">Beschreibung</label>'
+      +'<input type="text" id="bskText" maxlength="120" autocomplete="off" value="'+esc(start)+'" style="width:100%;box-sizing:border-box;'+feldStil+'">'
+      +'<label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-top:10px;cursor:pointer;">'
+        +'<input type="checkbox" id="bskNurText"'+(mitDrive?'':' checked disabled')+'>'
+        +'<span>Nur beschriften, Dateien nicht umbenennen'+(mitDrive?'':' <span style="color:var(--text2);">(Google Drive ist nicht verbunden)</span>')+'</span></label>'
+      +'<div id="bskVorschau" style="margin-top:10px;max-height:190px;overflow:auto;border:1px solid var(--border);border-radius:8px;"></div>'
+      +'<div id="bskFehler" role="alert" style="display:none;font-size:12px;color:var(--red);margin-top:6px;"></div>'
+      +'<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">'
+        +'<button type="button" id="bskAbbr" style="'+knopfStil+'">Abbrechen</button>'
+        +'<button type="button" id="bskOk" style="padding:7px 14px;border-radius:6px;border:none;background:var(--accent);color:#fff;font-size:13px;font-weight:600;cursor:pointer;">Übernehmen</button>'
+      +'</div></div>';
+    var feld=w.querySelector('#bskText'),nurText=w.querySelector('#bskNurText');
+    var gruppenEl=w.querySelector('#bskGruppen'),vorschauEl=w.querySelector('#bskVorschau'),fehlerEl=w.querySelector('#bskFehler');
+    var fehler=function(t){fehlerEl.textContent=t||'';fehlerEl.style.display=t?'block':'none';};
+    var chip=function(wort,titel,aktiv,loeschbar){
+      var b=document.createElement('button');
+      b.type='button';
+      b.setAttribute('data-bsk-wort',wort);
+      b.setAttribute('aria-pressed',aktiv?'true':'false');
+      b.title=titel||wort;
+      b.textContent=wort;
+      b.style.cssText='padding:4px 10px;border-radius:14px;font-size:12.5px;cursor:pointer;border:1px solid '+(aktiv?'var(--accent)':'var(--border)')+';background:'+(aktiv?'var(--accent)':'var(--bg3)')+';color:'+(aktiv?'#fff':'var(--text)')+';';
+      b.addEventListener('click',function(){feld.value=_bskUmschalten(feld.value,wort,eigene);fehler('');zeichnen();});
+      if(!loeschbar)return b;
+      var h=document.createElement('span');
+      h.style.cssText='display:inline-flex;align-items:center;gap:1px;';
+      h.appendChild(b);
+      var x=document.createElement('button');
+      x.type='button';
+      x.setAttribute('data-bsk-weg',wort);
+      x.title='„'+wort+'“ aus den eigenen Wörtern entfernen';
+      x.setAttribute('aria-label',x.title);
+      x.textContent='✕';
+      x.style.cssText='border:none;background:none;color:var(--text2);font-size:11px;cursor:pointer;padding:2px 3px;';
+      x.addEventListener('click',function(){
+        eigene=eigene.filter(function(e){return e!==wort;});
+        _bskEigeneSchreiben(eigene);
+        zeichnen();
+      });
+      h.appendChild(x);
+      return h;
+    };
+    var zeile=function(titel){
+      var z=document.createElement('div');
+      z.style.cssText='display:flex;gap:6px;align-items:flex-start;margin-bottom:7px;';
+      var t=document.createElement('div');
+      t.style.cssText='width:70px;flex-shrink:0;font-size:12px;color:var(--text2);padding-top:5px;';
+      t.textContent=titel;
+      var r=document.createElement('div');
+      r.style.cssText='display:flex;flex-wrap:wrap;gap:5px;flex:1;';
+      z.appendChild(t);z.appendChild(r);
+      gruppenEl.appendChild(z);
+      return r;
+    };
+    var zeichnen=function(){
+      var teile=_bskTeile(feld.value);
+      gruppenEl.innerHTML='';
+      PAM_BSK_GRUPPEN.forEach(function(g){
+        var r=zeile(g.titel);
+        g.woerter.forEach(function(p){r.appendChild(chip(p[0],p[0]===p[1]?p[0]:(p[0]+' = '+p[1]),teile.indexOf(p[0])>=0,false));});
+      });
+      var re=zeile('Eigene Wörter');
+      if(!eigene.length){
+        var leer=document.createElement('span');
+        leer.style.cssText='font-size:12px;color:var(--text2);padding-top:5px;';
+        leer.textContent='noch keine – unten eintragen und „+ merken“';
+        re.appendChild(leer);
+      }
+      eigene.forEach(function(e){re.appendChild(chip(e,e,teile.indexOf(e)>=0,true));});
+      // Vorschau: heißt jetzt / heißt danach
+      var text=feld.value,h='<table style="width:100%;border-collapse:collapse;font-size:11.5px;"><thead><tr>'
+        +'<th style="text-align:left;padding:5px 8px;color:var(--text2);font-weight:600;border-bottom:1px solid var(--border);">Heißt jetzt</th>'
+        +'<th style="text-align:left;padding:5px 8px;color:var(--text2);font-weight:600;border-bottom:1px solid var(--border);">Heißt danach</th></tr></thead><tbody>';
+      fotos.forEach(function(f){
+        var p=_bskPlan(f,text,budgetFuer(f),nurText.checked,mitDrive);
+        var rechts=p.aendern?('<b>'+esc(p.neu)+'</b>'):'<span style="color:var(--text2);">bleibt so</span>';
+        if(p.grund)rechts+=' <span style="color:var(--text2);">('+esc(p.grund)+')</span>';
+        h+='<tr><td style="padding:4px 8px;word-break:break-all;vertical-align:top;">'+esc(String((f&&f.name)||'Foto'))+'</td>'
+          +'<td style="padding:4px 8px;word-break:break-all;vertical-align:top;">'+rechts+'</td></tr>';
+      });
+      vorschauEl.innerHTML=h+'</tbody></table>';
+    };
+    var zu=function(erg){document.removeEventListener('keydown',taste,true);w.remove();fertig(erg);};
+    var ok=function(){
+      var text=_bskTeile(feld.value).join(', ');
+      if(!text){fehler('Bitte erst ein Kürzel anklicken oder eine Beschreibung eintippen.');feld.focus();return;}
+      zu({text:text,nurText:!!nurText.checked});
+    };
+    var merken=function(){
+      var nw=w.querySelector('#bskNeuWort'),wort=_bskWortSauber(nw.value);
+      if(!wort){fehler('Bitte erst ein Wort eintragen.');nw.focus();return;}
+      if(_bskFesteWoerter().indexOf(wort)>=0||eigene.indexOf(wort)>=0){fehler('„'+wort+'“ gibt es schon.');return;}
+      if(eigene.length>=PAM_BSK_EIGENE_MAX){fehler('Mehr als '+PAM_BSK_EIGENE_MAX+' eigene Wörter gehen nicht – bitte erst eines entfernen.');return;}
+      eigene.push(wort);
+      _bskEigeneSchreiben(eigene);
+      nw.value='';
+      feld.value=_bskUmschalten(feld.value,wort,eigene);
+      fehler('');
+      zeichnen();
+    };
+    var taste=function(ev){
+      if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();zu(null);}
+      else if(ev.key==='Enter'){
+        ev.preventDefault();ev.stopPropagation();
+        if(document.activeElement&&document.activeElement.id==='bskNeuWort')merken();else ok();
+      }
+    };
+    feld.addEventListener('input',function(){fehler('');zeichnen();});
+    nurText.addEventListener('change',zeichnen);
+    w.querySelector('#bskNeuKnopf').addEventListener('click',merken);
+    w.querySelector('#bskAbbr').addEventListener('click',function(){zu(null);});
+    w.querySelector('#bskOk').addEventListener('click',ok);
+    document.addEventListener('keydown',taste,true);
+    document.body.appendChild(w);
+    zeichnen();
+    try{feld.focus();}catch(e){}
+  });
+}
+// Auswahl-Leiste „🏷 Beschriften …“
+async function _bskFotosBeschriften(){
+  const gewaehlt=_pamFotosGewaehlt();
+  if(!gewaehlt.length){showToast('Keine Fotos gewählt','error');return;}
+  const mitDrive=(typeof gdriveToken!=='undefined'&&!!gdriveToken);
+  // Wie lang darf ein Name im Foto-Ordner werden? Einmal messen; ist der Pfad nicht zu ermitteln, wird nicht gekürzt.
+  let basis='';
+  if(mitDrive){
+    try{
+      const rootId=(typeof _getDriveFotoFolderId==='function')?_getDriveFotoFolderId():'';
+      if(rootId&&typeof _pamOrdnerPfadFuer==='function')basis=await _pamOrdnerPfadFuer(rootId);
+    }catch(e){basis='';}
+  }
+  const budgetFuer=function(f){
+    if(!basis||typeof _pamNameBudget!=='function')return 0;
+    const unter=String((f&&f.ordner)||'').trim();
+    return _pamNameBudget(basis+(unter?('\\'+unter):''));
+  };
+  const wahl=await _bskFrage({fotos:gewaehlt,budgetFuer:budgetFuer,mitDrive:mitDrive});
+  if(!wahl)return;
+  let umbenannt=0,fail=0,teil=0,ohne=0;
+  const plan=gewaehlt.map(function(f){return {f:f,p:_bskPlan(f,wahl.text,budgetFuer(f),wahl.nurText,mitDrive)};});
+  if(plan.some(function(x){return x.p.aendern;}))showToast('⏳ Dateien werden umbenannt…','info',3000);
+  for(const x of plan){
+    const f=x.f,p=x.p;
+    const ur=_bskUrName(f);            // vor dem Ändern der Beschreibung bestimmen
+    f.caption=wahl.text;
+    if(!p.aendern){if(!wahl.nurText&&p.grund&&p.grund!=='gekürzt')ohne++;continue;}
+    const haupt=f.driveId||f.editedDriveId;
+    const neu=await _tuDriveUmbenennen(haupt,p.neu);
+    if(!neu){fail++;continue;}
+    if(!f.nameOrig)f.nameOrig=ur;
+    f.name=neu;
+    umbenannt++;
+    if(f.editedDriveId&&f.editedDriveId!==haupt){
+      const nb=await _tuDriveUmbenennen(f.editedDriveId,_bskBemaltName(neu,f.editedName));
+      if(nb)f.editedName=nb;else teil++;
+    }
+  }
+  if(typeof cancelFotoSelectMode==='function')cancelFotoSelectMode();else renderFotoListDesktop();
+  scheduleTaskFieldSave();
+  const n=gewaehlt.length;
+  showToast('✓ '+n+' Foto'+(n!==1?'s':'')+' beschriftet: „'+wahl.text+'“'+(umbenannt?(' – '+umbenannt+' Datei'+(umbenannt!==1?'en':'')+' umbenannt'):''),'success',6000);
+  if(fail)showToast('⚠ '+fail+' Datei'+(fail!==1?'en':'')+' ließ'+(fail!==1?'en':'')+' sich in Google Drive nicht umbenennen – die Beschreibung steht trotzdem am Foto, der Dateiname ist der alte','warning',9000);
+  if(teil)showToast('⚠ Bei '+teil+' Foto(s) behielt die bemalte Fassung ihren alten Dateinamen','warning',7000);
+  if(ohne)showToast('ℹ '+ohne+' Foto'+(ohne!==1?'s wurden':' wurde')+' nur beschriftet – der Dateiname blieb (keine Drive-Datei oder Ordnerpfad zu lang)','info',7000);
 }
 // ══ b938: Mehrere Fotos auf einmal als Kopie an eine andere Karte – über die Auswahl-Leiste ══
 // Frank am 07.09.2026: „Ich kann aber nur ein Bild immer … kopieren." Die Einzelkopie im ⋯-Menü (b935)
@@ -75972,6 +76288,7 @@ const PAM_GETEILT_KEYS=[
   ,'pam_gal_schild_v1'                                                                           // E „🏷 Info an/aus“ in Galerie + Foto-Fenster (b1175, Frank: beide Rechner)
   ,'pam_ao_haken_v1'                                                                            // F „💾 In Ordner …“: was im
   ,'pam_objekt_umstellung_v1'                                                                  // H Protokoll „Bestand auf _Objekt umstellen“ (Rückweg je Karte; an beiden Rechnern gleich, nie in der Karte)mer mit angehakt ist (b1238, Frank 19.10.2026: beide Rechner gleich)
+  ,'pam_foto_kuerzel_v1'                                                                       // I eigene Wörter im Fenster „Fotos beschriften“ (für alle Karten, an beiden Rechnern gleich)
   ,'pam_fs_wp_rolle'                                                                           // G Wort vor dem Namen im Dach-/PV-Protokoll (b1245/F88, Frank 23.10.2026: Auswahl, an beiden Rechnern gleich)
 ];
 let _pamGeteiltOffen={};       // Schlüssel → Wert (null = entfernt), wartet aufs Speichern
