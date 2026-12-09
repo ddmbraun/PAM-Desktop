@@ -10741,7 +10741,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-08 · #1331'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-08-b1331) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-09 · #1333'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-09-b1333) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -41481,7 +41481,7 @@ async function _b1057ZipEntpacken(atts,betreff,opt){
   return raus;
 }
 async function _pamAnhaengeAusEmlText(task,emlText,mid,rueckfallFid){
-  const raus={bilder:0,dateien:0,fehler:0};
+  const raus={bilder:0,dateien:0,fehler:0,schonDa:0};
   if(!task||!emlText||!gdriveToken)return raus;
   let info=null;
   try{info=_parseEmlText(emlText);}catch(e){console.warn('[b983] EML nicht lesbar:',e);raus.fehler++;return raus;}
@@ -41514,6 +41514,15 @@ async function _pamAnhaengeAusEmlText(task,emlText,mid,rueckfallFid){
   // oben nichts — und der nächste Druck auf den Knopf lüde das Video ein zweites Mal hoch.
   _pamBeideListen(task,'fotos',typeof taskFotos!=='undefined'?taskFotos:null)
     .forEach(function(f){if(f&&f.name)schonDa.add(String(f.name));});
+  // Dokumente, die von Hand oder aus PAM abgelegt wurden, tragen keine Mail-Kennung – die Liste oben
+  // sieht sie nicht. Derselbe Vergleich wie beim Holen direkt aus Outlook: Name ohne Leerzeichen und
+  // Größe; ist an der Karte keine Größe vermerkt, zählt der Name allein. Ein gleichnamiges Dokument
+  // aus einer ANDEREN Mail zählt hier nicht mit.
+  const ohneKennung=new Set();
+  if(typeof _b852Schluessel==='function'){
+    _pamBeideListen(task,'attachments',typeof taskAttachments!=='undefined'?taskAttachments:null)
+      .forEach(function(a){if(a&&a.name&&!a.messageId)ohneKennung.add(_b852Schluessel(a.name,a.size));});
+  }
   const today=new Date().toLocaleDateString('de-DE');
   for(const att of attsFinal){
     try{
@@ -41535,9 +41544,14 @@ async function _pamAnhaengeAusEmlText(task,emlText,mid,rueckfallFid){
       // b922: Dokumente sprechend benannt. Bilder UND Videos behalten ihren Namen — sie
       // landen in der Galerie, wo Vorschau und Zeitstempel zählen, nicht der Absender.
       const anhName=zuFotos?att.name:_olAnhangName(info,att.name);
-      if(schonDa.has(String(anhName))||schonDa.has(String(att.name)))continue;
+      if(schonDa.has(String(anhName))||schonDa.has(String(att.name))){raus.schonDa++;continue;}
       const binStr=atob(att.b64||'');
       if(!binStr.length)continue;
+      // Liegt dasselbe Dokument schon ohne Mail-Kennung an der Karte, wird es nicht ein zweites Mal abgelegt.
+      if(!zuFotos&&ohneKennung.size){
+        const _gr=binStr.length;
+        if([anhName,att.name].some(function(n){return ohneKennung.has(_b852Schluessel(n,_gr))||ohneKennung.has(_b852Schluessel(n,0));})){raus.schonDa++;continue;}
+      }
       const bytes=new Uint8Array(binStr.length);
       for(let k=0;k<binStr.length;k++)bytes[k]=binStr.charCodeAt(k);
       const zielFid=zuFotos?(ziele.bild||rueckfallFid):(ziele.dok||rueckfallFid);
@@ -41582,7 +41596,7 @@ async function _pamAnhaengeNachholen(){
   const _fbFid=_ezFolderId(folderUrl);
   let fid='';
   try{fid=(await _getOrCreateEmailFid(task,_fbFid))||_fbFid||'';}catch(e){fid=_fbFid||'';}
-  let bilder=0,dateien=0,fehler=0,gelesen=0;
+  let bilder=0,dateien=0,fehler=0,gelesen=0,schonDa=0;
   if(typeof _mpFortschrittZeigen==='function')try{_mpFortschrittZeigen(mails.length,'📎 Anhänge werden nachgeholt…');}catch(e){}
   for(const e of mails){
     try{
@@ -41596,6 +41610,7 @@ async function _pamAnhaengeNachholen(){
       const txt=_smartDecodeEmlBuffer(buf);
       const erg=await _pamAnhaengeAusEmlText(task,txt,e.messageId||'',fid);
       bilder+=erg.bilder;dateien+=erg.dateien;fehler+=erg.fehler;
+      schonDa+=(erg&&erg.schonDa)||0;
       gelesen++;
       // ⛔ Marke NUR setzen, wenn die Mail wirklich gelesen wurde. Bei einem Drive-Fehler
       // bleibt sie offen, sonst wäre sie nach einem einzigen Netzhänger für immer erledigt.
@@ -41618,6 +41633,9 @@ async function _pamAnhaengeNachholen(){
     if(bilder)t.push('🖼 '+bilder+' bei Bilder/Videos');
     if(dateien)t.push('📁 '+dateien+' Datei'+(dateien!==1?'en':'')+' → Dokumente');
     showToast('📎 Nachgeholt aus '+gelesen+' Mail'+(gelesen!==1?'s':'')+': '+t.join('  ·  '),'success',7000);
+  }else if(schonDa){
+    // Nichts Neues, aber nicht „keine Anhänge“: sie liegen schon an der Karte.
+    showToast('ℹ '+gelesen+' Mail'+(gelesen!==1?'s':'')+' gelesen – '+(schonDa===1?'der Anhang liegt':'die '+schonDa+' Anhänge liegen')+' schon in der Karte, nichts doppelt abgelegt'+(fehler?' ('+fehler+' Fehler)':''),'info',6000);
   }else{
     showToast('ℹ '+gelesen+' Mail'+(gelesen!==1?'s':'')+' gelesen – es hingen keine Anhänge daran'+(fehler?' ('+fehler+' Fehler)':''),'info',6000);
   }
@@ -45922,6 +45940,27 @@ function _dsZiel(task){
 }
 // Franks Regel: eine Antwort gibt es nur an die Person, die diese letzte Mail geschrieben hat (gleiche Adresse, Groß/klein egal)
 function _dsAntwortMoeglich(ziel,adr){return !!(ziel&&adr&&String(ziel.an).trim().toLowerCase()===String(adr).trim().toLowerCase());}
+// Personen aus einer Mail, die NICHT als Kontakt an der Karte stehen: Sie stehen im Fenster trotzdem zur Wahl – mit dem Namen
+// aus der Mail und dem Zusatz „aus der Mail“. PAM trägt sie nicht als Kontakt ein (das macht Frank selbst, wenn er will).
+// mit = Kontakte der Karte mit Adresse · liste = [{name,adr}] vom Aufrufer (die gelesene Mail: Absender bzw. Empfänger) ·
+// ziel = die letzte eingegangene Mail (_dsZiel). Eigene Adressen, unvollständige Adressen und Doppel fallen weg.
+function _dsAusMail(mit,liste,ziel){
+  const aus=[],da={};
+  (mit||[]).forEach(function(e){if(e&&e.adr)da[String(e.adr).trim().toLowerCase()]=true;});
+  const dazu=function(name,adr){
+    adr=String(adr==null?'':adr).trim();
+    const key=adr.toLowerCase(),i=adr.indexOf('@');
+    if(i<1||adr.indexOf(' ')>=0||adr.indexOf('.',i+2)<0||da[key])return;
+    if(typeof _mvEigeneAdresse==='function'&&_mvEigeneAdresse(adr))return;
+    da[key]=true;
+    name=String(name==null?'':name).trim();
+    if(name.indexOf('@')>=0)name='';   // steht statt des Namens nur die Adresse da, gibt es keinen Namen (Anrede dann „Sehr geehrte Damen und Herren“)
+    aus.push({name:name,adr:adr,rolle:'',ausMail:true});
+  };
+  (liste||[]).forEach(function(p){if(p)dazu(p.name,p.adr);});
+  if(ziel)dazu(ziel.name,ziel.an);
+  return aus;
+}
 // Größe eines fertigen Outlook-Anhangs (Base64 → Bytes) und als Text
 function _dsGroesse(a){return Math.floor(String((a&&a.contentBytes)||'').length*3/4);}
 function _dsMB(n){return n<1048576?(Math.max(1,Math.round(n/1024))+' KB'):((n/1048576).toFixed(1).replace('.',',')+' MB');}
@@ -46022,6 +46061,7 @@ function _dsNotweg(roh,an,betreff,text){
    ohneDok = Drive-Kennungen, die unter „weitere Dokumente“ nicht noch einmal stehen · vorwahl = Adresse, die angehakt sein soll.
    Rückgabe (Promise, sobald das Fenster zu ist): 'ok' = mindestens ein Entwurf liegt in Outlook, sonst 'abbruch'.
    Knöpfe per addEventListener, nicht als onclick-Text (wie _tmOeffnen: pruefen.js liest jeden onclick-Text der Datei). */
+// vorwahlListe = [{name,adr}] der gelesenen Mail (Absender bzw. Empfänger): genau diese sind angehakt, auch wenn sie kein Kontakt der Karte sind.
 function _dsOeffnen(opt){
   opt=opt||{};
   return new Promise(function(erledigt){
@@ -46043,6 +46083,15 @@ function _dsOeffnen(opt){
     const vw=String(opt.vorwahl||'').trim().toLowerCase();
     const vwTreffer=vw?emp.mit.filter(function(e){return e.adr.toLowerCase()===vw;}):[];
     (vwTreffer.length?[vwTreffer[0].adr]:_tmVorwahl(emp.mit,'')).forEach(function(a){st.an[a]=true;});
+    // Personen aus der Mail, die kein Kontakt der Karte sind, kommen unten an die Liste („aus der Mail“) – erst NACH der Vorwahl
+    // oben, damit die Regeln der Terminmail nur die Kontakte der Karte sehen. Bei nurVorwahl (nur diese eine Adresse) nicht.
+    const nurEine=opt.nurVorwahl===true&&!!vw;
+    const ausMail=(!nurEine&&typeof _dsAusMail==='function')?_dsAusMail(emp.mit,opt.vorwahlListe,ziel):[];
+    ausMail.forEach(function(e){emp.mit.push(e);});
+    // Wunsch des Aufrufers (gelesene Mail: der Absender bzw. die Empfänger) – dann genau diese angehakt, Kontakt oder aus der Mail
+    const vl=nurEine?[]:(opt.vorwahlListe||[]).map(function(p){return String((p&&p.adr)||'').trim().toLowerCase();}).filter(Boolean);
+    const vlTreffer=emp.mit.filter(function(e){return vl.indexOf(e.adr.toLowerCase())>=0;});
+    if(vlTreffer.length){st.an={};vlTreffer.forEach(function(e){st.an[e.adr]=true;});}
     if(!Object.keys(st.an).length&&ziel)emp.mit.forEach(function(e){if(_dsAntwortMoeglich(ziel,e.adr))st.an[e.adr]=true;});
     if(opt.nurVorwahl===true&&vw){st.an={};if(vwTreffer.length)st.an[vwTreffer[0].adr]=true;else st.frei=String(opt.vorwahl).trim();}   // F111: nurVorwahl = NUR diese eine Adresse; steht sie nicht an der Karte, kommt sie ins Feld für die Adresse von Hand
     const alt=document.getElementById('_dsOverlay');if(alt)alt.remove();
@@ -46152,15 +46201,15 @@ function _dsOeffnen(opt){
       if(!verb)box.appendChild(el('div','margin:10px 16px 0;padding:8px 10px;border-radius:7px;background:rgba(192,57,43,.14);color:var(--text1);font-size:12px;font-weight:600;',
         '⛔ Outlook ist in PAM nicht verbunden – bitte oben 📨 verbinden.'+(roh.length?' Ohne Verbindung geht nur „⬇ Speichern + Mailfenster“ (dort den Absender prüfen).':' Den Text kannst du trotzdem kopieren.')));
       const rumpf=el('div','display:flex;flex-direction:column;gap:6px;padding:12px 16px;overflow:auto;flex:1;min-height:0;');
-      rumpf.appendChild(el('div',LBL,'An – Kontakte dieser Karte mit Mail-Adresse'));
+      rumpf.appendChild(el('div',LBL,'An – Kontakte dieser Karte mit Mail-Adresse'+(ausMail.length?' und Personen aus der Mail':'')));
       // flex-shrink:0 – sonst drückt der viele Inhalt darunter den Kasten zusammen und er bekommt einen Rollbalken (gemessen: 44 statt 53 px)
       const kasten=el('div','flex-shrink:0;border:1px solid var(--border);border-radius:8px;padding:6px 10px;max-height:130px;overflow:auto;font-size:12px;line-height:1.8;');
-      if(!emp.mit.length)kasten.appendChild(el('div','color:var(--text2);','Bei keinem Kontakt dieser Karte steht eine Mail-Adresse – unten von Hand eintragen oder im Kontakt nachtragen.'));
+      if(emp.mit.length===ausMail.length)kasten.appendChild(el('div','color:var(--text2);','Bei keinem Kontakt dieser Karte steht eine Mail-Adresse – unten von Hand eintragen oder im Kontakt nachtragen.'));
       emp.mit.forEach(function(e){
         const zl=document.createElement('label');zl.style.cssText='display:flex;gap:7px;align-items:center;cursor:pointer;';
         const cb=document.createElement('input');cb.type='checkbox';cb.className='_dsAn';cb.setAttribute('data-adr',e.adr);cb.checked=!!st.an[e.adr];
         cb.addEventListener('change',function(){if(cb.checked){st.an[e.adr]=true;st.sicht=e.adr;}else delete st.an[e.adr];auffrischen();});
-        const rolle=(typeof _GK_ROLLE_TEXT!=='undefined'&&_GK_ROLLE_TEXT[e.rolle])||'';
+        const rolle=e.ausMail?'aus der Mail (nicht an der Karte)':((typeof _GK_ROLLE_TEXT!=='undefined'&&_GK_ROLLE_TEXT[e.rolle])||'');
         zl.appendChild(cb);
         zl.appendChild(el('span','',[e.name,rolle].filter(Boolean).join(' · ')+(e.name||rolle?'  ':'')+'<'+e.adr+'>'));
         kasten.appendChild(zl);
@@ -66923,6 +66972,15 @@ function _pamEmpfVon(d){
   if(d.recipient)return _pamEmpfListe(d.recipient);
   return [];
 }
+// Uhrzeit einer Mail für die Liste im Mail-Fenster („14:32“) – nur, wenn der gespeicherte Zeitpunkt eine Uhrzeit enthält.
+// Ein reines Datum („2026-11-23“) bekäme sonst die Uhrzeit der Umrechnung (01:00) – dann lieber keine.
+function _pepUhrzeit(roh){
+  const s=String(roh==null?'':roh).trim();
+  if(!s||s.indexOf(':')<0)return '';
+  const dt=new Date(s);
+  if(isNaN(dt.getTime()))return '';
+  return dt.toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'});
+}
 // Ganze Zeile für den Kopf der Vorschau – geschrieben wie die Zeile „Von:“: "Name" <adresse>, …
 function _pamEmpfText(liste){
   return (liste||[]).map(function(e){return e.name&&e.addr?'"'+e.name+'" <'+e.addr+'>':(e.name||e.addr);}).filter(Boolean).join(', ');
@@ -67059,6 +67117,8 @@ function _openPamEmailPreview(startIdx,taskOverride,zeigeAusgeblendete,ziel){
       const dateStr=d.date||d.receivedDate||'';
       let dateLabel='';
       if(dateStr){try{const dt=new Date(dateStr);dateLabel=isNaN(dt)?String(dateStr):dt.toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit',year:'numeric'});}catch(e){dateLabel='';}}
+      // Uhrzeit dazu („23.11.2026 · 14:32“) – kommen am selben Tag mehrere Mails, sieht man die Reihenfolge
+      if(dateLabel&&typeof _pepUhrzeit==='function'){const _uz=_pepUhrzeit(dateStr);if(_uz&&dateLabel.indexOf(_uz)<0)dateLabel+=' · '+_uz;}
       const typeLabel=m.type==='ms'?'Outlook':m.type==='gmail'?'Gmail':'EML';
       const _dirMarke=d.direction==='gesendet'?'<span class="pep-card-dir aus">Gesendet</span>':(d.direction==='eingang'?'<span class="pep-card-dir ein">Eingang</span>':'');
       const card=D.createElement('div');card.className='pep-card';
@@ -67157,13 +67217,17 @@ function _pepAntwortMenu(btn,taskId,typ,idx){
   const eingang=!!(typ==='ms'&&d.id&&d.direction!=='gesendet');
   const name=eingang?String(d.fromName||''):'';
   const adr=eingang&&typeof _pamAdresseAus==='function'?_pamAdresseAus(d.from||''):'';
+  // 📎 Dokument senden: die Person DIESER Mail ist angehakt – eingegangen der Absender, selbst gesendet die Empfänger (An:).
+  // Steht sie nicht als Kontakt an der Karte, zeigt das Fenster sie trotzdem („aus der Mail“).
+  const gesendet=!!(typeof _pamEmpfVon==='function'&&typeof _pamAdresseAus==='function'&&typeof _mvEigeneAdresse==='function'&&d.direction==='gesendet');
+  const dsPersonen=eingang?(adr?[{name:name,adr:adr}]:[]):(gesendet?_pamEmpfVon(d).map(function(e){return{name:e.name,adr:_pamAdresseAus(e.addr||'')};}).filter(function(e){return e.adr&&!_mvEigeneAdresse(e.adr);}):[]);
   const eintraege=[
     {sym:'↩',text:'Antworten',titel:'Auf genau diese Mail antworten',tu:function(){_pepAntworten(taskId,typ,idx);}},
     {sym:'📋',text:'Mit Verlauf',titel:'Antwort mit dem ganzen Verlauf der Karte als Zitat',nur:offen,tu:function(){_pamEmailAntwortenMitVerlauf();}},
     {sym:'✉',text:'Mit Vorlage …',titel:eingang?'Vorlage als Antwort auf diese Mail':'Vorlage als Antwort auf die neueste eingegangene Mail der Karte',nur:offen,
       tu:function(){_mvOeffnen('pam',eingang?{art:'antwort',msg:d,an:adr,name:name,betreff:d.subject||task.title||''}:null);}},
     {sym:'📅',text:'Termin mitteilen …',titel:'Einen Termin dieser Karte per Mail mitteilen – den Termin wählst du im Fenster',tu:function(){_tmAusAnrufliste(taskId,name);}},
-    {sym:'📎',text:'Dokument senden …',titel:'Dokumente dieser Karte per Mail senden – im Fenster anhaken',nur:offen,tu:function(){_dsOeffnen({task:task,art:'ul',vorwahl:adr});}},
+    {sym:'📎',text:'Dokument senden …',titel:'Dokumente dieser Karte per Mail senden – im Fenster anhaken',nur:offen,tu:function(){_dsOeffnen({task:task,art:'ul',vorwahl:adr,vorwahlListe:dsPersonen});}},
     {sym:'🖨',text:'Verlauf drucken',titel:'Den Mail-Verlauf der Karte drucken',nur:offen,tu:function(){_pamVerlaufDrucken();}}
   ].filter(function(e){return e.nur!==false;});
   const m=D.createElement('div');m.id='_pepAwMenu';m._knopf=btn;
