@@ -10741,7 +10741,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-09 · #1334'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-09-b1334) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-09 · #1335'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-09-b1335) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -79262,13 +79262,18 @@ function _fdkBildXml(rId,docPrId,name,cx,cy,descr){
 /* Ein Foto-Block: rahmenlose Tabelle, eine Zelle, Zeile darf nicht geteilt werden
    (Bild und „Abb. N:" bleiben immer zusammen). Beschriftung = „Abb. N: " + wahlweise der
    PAM-Text (b739, nur wenn Frank den Haken setzt; sonst leer). */
-// feld: die Bildunterschrift steht als eigener Absatz UNTER dem Kasten, die Nummer ist ein Word-Zählfeld (SEQ Abbildung).
+// feld: die Bildunterschrift steht als eigener Absatz ÜBER dem Kasten, die Nummer ist ein Word-Zählfeld (SEQ Abbildung).
 // Nur so kennt Word die Abbildungen: Querverweis „siehe Abb. N“ springt zum Bild, Abbildungsverzeichnis, Navigationsbereich.
 // Absätze in einer Tabelle zeigt Words Navigationsbereich nicht an – deshalb raus aus der Kastenzelle (gemessen 09.12.2026).
+// Warum ÜBER dem Kasten: Ein Klick in Words Leiste setzt die Zeile oben ins Fenster, und Ziehen in der Leiste nimmt alles bis zur
+// nächsten Leisten-Zeile mit. Nur mit der Zeile über dem Foto ist nach dem Klick das Foto zu sehen und wandert beim Ziehen das
+// richtige Foto mit (gemessen 09.12.2026 in Word, auch: Zeile und Foto nie auf verschiedenen Seiten).
+// feld==='unten': Zeile UNTER dem Kasten – nur für Dateien, die schon so gebaut sind (_fdkFeldUnten). In einer Datei nie beides.
 // Ohne feld bleibt das XML wörtlich wie bisher.
-function _fdkAbbFeldAbsatz(nr,cap){
+function _fdkAbbFeldAbsatz(nr,cap,oben){
   // Gliederungsebene 4: steht in Words Leiste, bleibt aber aus Inhaltsverzeichnissen mit Ebenen 1–3 heraus (gemessen 09.12.2026)
-  return '<w:p><w:pPr><w:keepLines/><w:spacing w:before="40" w:after="0"/><w:outlineLvl w:val="3"/></w:pPr>'
+  // oben: „mit nächstem Absatz zusammen“ – die Zeile bleibt auf der Seite ihres Fotos
+  return '<w:p><w:pPr>'+(oben?'<w:keepNext/>':'')+'<w:keepLines/><w:spacing w:before="40" w:after="0"/><w:outlineLvl w:val="3"/></w:pPr>'
     +'<w:r><w:t xml:space="preserve">Abb. </w:t></w:r>'
     +'<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> SEQ Abbildung \\* ARABIC </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>'
     +'<w:r><w:t>'+nr+'</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'
@@ -79280,13 +79285,33 @@ function _fdkHatAbbFeld(p){
   const anw=(p.match(/<w:instrText\b[^>]*>[^<]*<\/w:instrText>/g)||[]).map(function(x){return x.replace(/<[^>]+>/g,'');}).join('')+' '+(p.match(/\bw:instr="[^"]*"/g)||[]).join(' ');
   return /\bSEQ\s+Abbildung\b/.test(anw);
 }
+// Steht in dieser Datei die Zählfeld-Zeile UNTER den PAM-Kästen (so hat eine frühere Fassung von PAM gebaut)? Dann bleibt es dabei.
+// Gezählt wird, wie oft eine Zeile direkt hinter einem Kasten steht und wie oft direkt davor. Leere Elemente (Textmarken) stören nicht.
+// Eine Zeile zwischen zwei Kästen ohne Leerabsatz zählt für beide Seiten – deshalb entscheidet die Mehrheit.
+function _fdkFeldUnten(docXml){
+  const xml=String(docXml||'');
+  if(xml.indexOf('pamfdk:')<0||!/\bSEQ\b/.test(xml))return false;
+  const b0=xml.indexOf('<w:body');if(b0<0)return false;
+  let pos=xml.indexOf('>',b0)+1,vor='',unten=0,oben=0,b;
+  while((b=_fdkNaechsterBaustein(xml,pos))){
+    pos=b.ende;
+    const teil=xml.substring(b.start,b.ende);
+    if(/\/>$/.test(teil)&&teil.indexOf('</')<0)continue;
+    const art=(b.name==='w:tbl'&&teil.indexOf('pamfdk:')>=0)?'k':((b.name==='w:p'&&_fdkHatAbbFeld(teil))?'z':'');
+    if(vor==='k'&&art==='z')unten++;
+    if(vor==='z'&&art==='k')oben++;
+    vor=art;
+  }
+  return unten>oben;
+}
 function _fdkBlockXml(bild,nr,m,text,feld){
   const tw=m.textW;
   // b1023: Namensschild am Kasten – daran erkennt PAM seine Fotos in der Arbeitsdatei wieder
   const marke=bild.marke?('<w:tblCaption w:val="PAM-Foto"/><w:tblDescription w:val="'+_fdkXmlEsc('pamfdk:'+bild.marke)+'"/>'):'';
   const cap=String(text||'').replace(/\s+/g,' ').trim();
   const borders='<w:tblBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/><w:right w:val="nil"/><w:insideH w:val="nil"/><w:insideV w:val="nil"/></w:tblBorders>';
-  return '<w:tbl><w:tblPr><w:tblW w:w="'+tw+'" w:type="dxa"/><w:jc w:val="center"/>'+borders
+  const oben=!!feld&&feld!=='unten';
+  return (oben?_fdkAbbFeldAbsatz(nr,cap,true):'')+'<w:tbl><w:tblPr><w:tblW w:w="'+tw+'" w:type="dxa"/><w:jc w:val="center"/>'+borders
     +'<w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="60" w:type="dxa"/><w:right w:w="60" w:type="dxa"/></w:tblCellMar>'
     +'<w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="0" w:noVBand="0"/>'+marke+'</w:tblPr>'
     +'<w:tblGrid><w:gridCol w:w="'+tw+'"/></w:tblGrid>'
@@ -79294,7 +79319,7 @@ function _fdkBlockXml(bild,nr,m,text,feld){
     +'<w:p><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="0" w:after="60"/><w:jc w:val="center"/></w:pPr>'
     +_fdkBildXml(bild.rId,bild.docPrId,bild.name,bild.cx,bild.cy,bild.marke?('pamfdk:'+bild.marke):'')+'</w:p>'
     +(feld?'':'<w:p><w:pPr><w:keepLines/><w:spacing w:before="40" w:after="0"/></w:pPr><w:r><w:t xml:space="preserve">Abb. '+nr+': '+_fdkXmlEsc(cap)+'</w:t></w:r></w:p>')
-    +'</w:tc></w:tr></w:tbl>'+(feld?_fdkAbbFeldAbsatz(nr,cap):'');
+    +'</w:tc></w:tr></w:tbl>'+(feld&&!oben?_fdkAbbFeldAbsatz(nr,cap):'');
 }
 /* b739: Ausschnitt für das 4:3-Kästchen – mittig, Ausrichtung bleibt (quer 4:3, hochkant 3:4).
    Reine Rechnung, damit die Suite sie prüfen kann. */
@@ -79366,19 +79391,21 @@ function _fdkGliederung(docXml,stylesXml){
   re.lastIndex=von;
   let tiefe=0,start=-1,name='',m;
   const zaehl=new Map();
+  // Zählfeld-Zeile über oder unter dem Kasten? Je Datei eine Richtung – Dateien mit der Zeile darunter bleiben so
+  const unten=typeof _fdkFeldUnten==='function'&&_fdkFeldUnten(xml);
   while((m=re.exec(xml))&&m.index<bis){
     if(m[3])continue;                                   // leeres Element (<w:p/>, Lesezeichen …)
     if(!m[1]){if(tiefe===0){start=m.index;name=m[2];}tiefe++;continue;}
     tiefe--;
     if(tiefe!==0)continue;
     const ende=m.index+m[0].length,teil=xml.substring(start,ende);
-    let art='',text='',n=0,id='',hatBild=false;
+    let art='',text='',n=0,id='',hatBild=false,zeile=false;
     if(name==='w:p'){
       if(teil.indexOf('<w:sectPr')>=0)continue;
-      // Bildunterschrift mit Word-Zählfeld direkt unter einem PAM-Kasten gehört zum Kasten: sie wandert mit ihm und ist kein Ziel
+      // Bildunterschrift mit Word-Zählfeld direkt unter einem PAM-Kasten gehört zum Kasten (nur in Dateien mit der Zeile darunter): sie wandert mit ihm und ist kein Ziel
       {
         const vor=out.length?out[out.length-1]:null;
-        if(vor&&vor.art==='pamfoto'&&!vor.abbFeld&&typeof _fdkHatAbbFeld==='function'&&_fdkHatAbbFeld(teil)&&/^(?:\s|<[^>]*\/>)*$/.test(xml.substring(vor.ende,start))){
+        if(unten&&vor&&vor.art==='pamfoto'&&!vor.abbFeld&&typeof _fdkHatAbbFeld==='function'&&_fdkHatAbbFeld(teil)&&/^(?:\s|<[^>]*\/>)*$/.test(xml.substring(vor.ende,start))){
           const tu=textVon(teil);vor.ende=ende;vor.abbFeld=true;
           if(tu){const tg=vor.text?vor.text+' · '+tu:tu;vor.text=tg.length>160?tg.substring(0,157).trim()+' …':tg;}
           continue;
@@ -79396,6 +79423,8 @@ function _fdkGliederung(docXml,stylesXml){
       if(mk&&teil.indexOf('<w:drawing')<0){art='foto';n=mk[1]?parseInt(mk[1],10):0;}
       else art=(titelStile.has(stil)||/<w:outlineLvl w:val="[0-8]"/.test(teil))?'titel':'text';
       }
+      // Zählfeld-Zeile: steht direkt darunter ein PAM-Kasten, hängt sie sich dort an (siehe unten bei w:tbl)
+      if(!unten&&(art==='titel'||art==='text')&&typeof _fdkHatAbbFeld==='function'&&_fdkHatAbbFeld(teil))zeile=true;
     }else if(name==='w:tbl'){
       // b1023: PAM-Foto-Kasten am Namensschild erkennen (w:tblDescription „pamfdk:<Kennung>") – kein Ziel
       const mkK=teil.match(/<w:tblDescription\b[^>]*\bw:val="pamfdk:([^"]*)"/);
@@ -79409,10 +79438,19 @@ function _fdkGliederung(docXml,stylesXml){
       if(/Table of Contents|TOC \\/.test(teil))continue;   // Inhaltsverzeichnis als Inhaltssteuerelement
       text=textVon(teil);if(!text)continue;art='text';
     }else continue;
+    // Zählfeld-Zeile direkt ÜBER einem PAM-Kasten gehört zum Kasten: Der Kasten beginnt bei ihr, sie wandert mit und ist kein Ziel.
+    // Leere Elemente (Textmarken) dazwischen stören nicht. Ihr Fingerabdruck zählt dann nicht mit.
+    let zeileOben=null;
+    if(art==='pamfoto'&&!unten){
+      const vz=out.length?out[out.length-1]:null;
+      if(vz&&vz.zeile&&/^(?:\s|<[^>]*\/>)*$/.test(xml.substring(vz.ende,start))){zeileOben=out.pop();zaehl.set(vz.fp,Math.max(0,(zaehl.get(vz.fp)||1)-1));}
+    }
     const fp=art+':'+text.substring(0,60);
     const k=zaehl.get(fp)||0;zaehl.set(fp,k+1);
     out.push({i:out.length,art:art,text:text.length>160?text.substring(0,157).trim()+' …':text,fp:fp,k:k,n:n,start:start,ende:ende});
     if(art==='pamfoto'){out[out.length-1].id=id;out[out.length-1].hatBild=hatBild;}   // b1023
+    if(zeileOben){const x=out[out.length-1];x.start=zeileOben.start;x.abbFeld=true;const tg=x.text?zeileOben.text+' · '+x.text:zeileOben.text;x.text=tg.length>160?tg.substring(0,157).trim()+' …':tg;}
+    if(zeile)out[out.length-1].zeile=true;
     if(art!=='pamfoto'&&art!=='foto'&&art!=='bild'&&typeof _fdkAbbAbsaetze==='function'){const _nA=_fdkAbbAbsaetze(teil).length;if(_nA)out[out.length-1].abb=_nA;}   // b1181: eigene Bildunterschriften im Baustein
   }
   return out;
@@ -79656,7 +79694,7 @@ async function _fdkArbeitUmbauen(P){
   const edits=[];
   const schneiden=function(k){if(gruppeVon(k)!=='anhang')edits.push({start:k.start,ende:k.bis,xml:'',rang:0});};   // Anhang-Kästen: der Anhang wird als Ganzes neu gelegt
   const fragment=function(k){let f=docXml.substring(k.start,k.bis);if(k.bis===k.ende)f+=_FDK_P_LEER;return f;};
-  const neuKasten=function(b){const bild=reg(b);erg.neu++;return _fdkBlockXml(bild,0,m,b.text,P.feld===true)+_FDK_P_LEER;};
+  const neuKasten=function(b){const bild=reg(b);erg.neu++;return _fdkBlockXml(bild,0,m,b.text,(P.feld===true||P.feld==='unten')?P.feld:false)+_FDK_P_LEER;};
   // {Foto}-Zeilen: nehmen neue Fotos ohne Absatz von oben nach unten (wie b739), die Übersicht die erste
   const anhangNeu=(G.get('anhang')||{fotos:[]}).fotos.filter(function(b){return !kastenVon.has(b);});
   const verbraucht=new Set();
@@ -79845,6 +79883,8 @@ async function _fdkDocxBauen(startBuf,bilder,opt){
   if(opt.feld===true&&typeof _fdkFeldArt==='function'){
     let _fSt='';try{const sp=zip.file('word/styles.xml');if(sp)_fSt=await sp.async('string');}catch(e){}
     const _fa=_fdkFeldArt(docXml,_fSt,nr);feld=_fa.ja;feldGrund=_fa.grund;
+    // Stehen die Zeilen in dieser Datei schon UNTER den Kästen, kommen auch neue darunter – in einer Datei nie beides
+    if(feld&&typeof _fdkFeldUnten==='function'&&_fdkFeldUnten(docXml))feld='unten';
   }
   // b1023: opt.arbeit = in die Arbeitsdatei zurückschreiben; Fotos mit vorhanden:true kommen ohne Bilddaten
   const arbeit=!!(startBuf&&opt.arbeit&&typeof _fdkArbeitUmbauen==='function');
@@ -79978,7 +80018,7 @@ async function _fdkDocxBauen(startBuf,bilder,opt){
   opt.ergebnis={platzhalter:platz,leer:leer,hinten:(ra?ra.hinten:rest.length),proSeite:proSeite,felder:feldZahl,imText:imText,verloren:verloren,
     arbeit:ra?{neu:ra.neu,verschoben:ra.verschoben,entfernt:ra.entfernt,geblieben:ra.geblieben,fremd:ra.fremd,leerWeg:ra.leerWeg,nummerFehlt:ra.nummerFehlt,nachladen:ra.nachladen,geheilt:ra.geheilt||0}:null};
   if(opt.ergebnis)opt.ergebnis.eigeneAbb=_dzEigene;   // b1181
-  if(opt.ergebnis&&opt.feld===true){opt.ergebnis.feld=feld;opt.ergebnis.feldGrund=feldGrund;}
+  if(opt.ergebnis&&opt.feld===true){opt.ergebnis.feld=!!feld;opt.ergebnis.feldGrund=feldGrund;if(feld==='unten')opt.ergebnis.feldUnten=true;}
   return await zip.generateAsync({type:'uint8array',compression:'DEFLATE',compressionOptions:{level:6},mimeType:_FDK_MIME_DOCX});
 }
 
