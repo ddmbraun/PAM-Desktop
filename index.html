@@ -10741,7 +10741,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-09 · #1333'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-09-b1333) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-09 · #1334'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-09-b1334) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -79262,7 +79262,25 @@ function _fdkBildXml(rId,docPrId,name,cx,cy,descr){
 /* Ein Foto-Block: rahmenlose Tabelle, eine Zelle, Zeile darf nicht geteilt werden
    (Bild und „Abb. N:" bleiben immer zusammen). Beschriftung = „Abb. N: " + wahlweise der
    PAM-Text (b739, nur wenn Frank den Haken setzt; sonst leer). */
-function _fdkBlockXml(bild,nr,m,text){
+// feld: die Bildunterschrift steht als eigener Absatz UNTER dem Kasten, die Nummer ist ein Word-Zählfeld (SEQ Abbildung).
+// Nur so kennt Word die Abbildungen: Querverweis „siehe Abb. N“ springt zum Bild, Abbildungsverzeichnis, Navigationsbereich.
+// Absätze in einer Tabelle zeigt Words Navigationsbereich nicht an – deshalb raus aus der Kastenzelle (gemessen 09.12.2026).
+// Ohne feld bleibt das XML wörtlich wie bisher.
+function _fdkAbbFeldAbsatz(nr,cap){
+  // Gliederungsebene 4: steht in Words Leiste, bleibt aber aus Inhaltsverzeichnissen mit Ebenen 1–3 heraus (gemessen 09.12.2026)
+  return '<w:p><w:pPr><w:keepLines/><w:spacing w:before="40" w:after="0"/><w:outlineLvl w:val="3"/></w:pPr>'
+    +'<w:r><w:t xml:space="preserve">Abb. </w:t></w:r>'
+    +'<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> SEQ Abbildung \\* ARABIC </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+    +'<w:r><w:t>'+nr+'</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    +'<w:r><w:t xml:space="preserve">: '+_fdkXmlEsc(cap)+'</w:t></w:r></w:p>';
+}
+// Trägt der Absatz ein Word-Zählfeld „Abbildung“? Word kann die Feldanweisung auf mehrere Läufe verteilen – deshalb erst zusammensetzen.
+function _fdkHatAbbFeld(p){
+  p=String(p||'');
+  const anw=(p.match(/<w:instrText\b[^>]*>[^<]*<\/w:instrText>/g)||[]).map(function(x){return x.replace(/<[^>]+>/g,'');}).join('')+' '+(p.match(/\bw:instr="[^"]*"/g)||[]).join(' ');
+  return /\bSEQ\s+Abbildung\b/.test(anw);
+}
+function _fdkBlockXml(bild,nr,m,text,feld){
   const tw=m.textW;
   // b1023: Namensschild am Kasten – daran erkennt PAM seine Fotos in der Arbeitsdatei wieder
   const marke=bild.marke?('<w:tblCaption w:val="PAM-Foto"/><w:tblDescription w:val="'+_fdkXmlEsc('pamfdk:'+bild.marke)+'"/>'):'';
@@ -79275,8 +79293,8 @@ function _fdkBlockXml(bild,nr,m,text){
     +'<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="'+tw+'" w:type="dxa"/></w:tcPr>'
     +'<w:p><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="0" w:after="60"/><w:jc w:val="center"/></w:pPr>'
     +_fdkBildXml(bild.rId,bild.docPrId,bild.name,bild.cx,bild.cy,bild.marke?('pamfdk:'+bild.marke):'')+'</w:p>'
-    +'<w:p><w:pPr><w:keepLines/><w:spacing w:before="40" w:after="0"/></w:pPr><w:r><w:t xml:space="preserve">Abb. '+nr+': '+_fdkXmlEsc(cap)+'</w:t></w:r></w:p>'
-    +'</w:tc></w:tr></w:tbl>';
+    +(feld?'':'<w:p><w:pPr><w:keepLines/><w:spacing w:before="40" w:after="0"/></w:pPr><w:r><w:t xml:space="preserve">Abb. '+nr+': '+_fdkXmlEsc(cap)+'</w:t></w:r></w:p>')
+    +'</w:tc></w:tr></w:tbl>'+(feld?_fdkAbbFeldAbsatz(nr,cap):'');
 }
 /* b739: Ausschnitt für das 4:3-Kästchen – mittig, Ausrichtung bleibt (quer 4:3, hochkant 3:4).
    Reine Rechnung, damit die Suite sie prüfen kann. */
@@ -79357,8 +79375,19 @@ function _fdkGliederung(docXml,stylesXml){
     let art='',text='',n=0,id='',hatBild=false;
     if(name==='w:p'){
       if(teil.indexOf('<w:sectPr')>=0)continue;
+      // Bildunterschrift mit Word-Zählfeld direkt unter einem PAM-Kasten gehört zum Kasten: sie wandert mit ihm und ist kein Ziel
+      {
+        const vor=out.length?out[out.length-1]:null;
+        if(vor&&vor.art==='pamfoto'&&!vor.abbFeld&&typeof _fdkHatAbbFeld==='function'&&_fdkHatAbbFeld(teil)&&/^(?:\s|<[^>]*\/>)*$/.test(xml.substring(vor.ende,start))){
+          const tu=textVon(teil);vor.ende=ende;vor.abbFeld=true;
+          if(tu){const tg=vor.text?vor.text+' · '+tu:tu;vor.text=tg.length>160?tg.substring(0,157).trim()+' …':tg;}
+          continue;
+        }
+      }
       const stil=(teil.match(/<w:pStyle w:val="([^"]*)"/)||[])[1]||'';
       if(/^(verzeichnis|toc|inhaltsverzeichnis)/i.test(stil))continue;
+      // Zeilen eines Abbildungsverzeichnisses sind weder Ziel noch Bildunterschrift (sonst zählt PAM sie als „Abb. N“ mit)
+      if(/^(abbildungsverzeichnis|tableoffigures)/i.test(stil))continue;
       text=textVon(teil);
       // b1023: Absatz nur mit Bild (Franks eigenes Bild aus Word) – zur Orientierung, kein Ziel
       if(!text){if(teil.indexOf('<w:drawing')<0&&teil.indexOf('<w:pict')<0)continue;art='bild';text='Bild';}
@@ -79488,6 +79517,8 @@ function _fdkAbbNummerSetzen(xml,nr){
 function _fdkIstAbbZeile(p){
   p=String(p||'');
   if(/<w:txbxContent\b/.test(p)||/SEQ\s/.test(p))return false;
+  // Zeile eines Abbildungsverzeichnisses (Seitenzahl-Feld oder Sprung auf eine Verzeichnis-Marke) – keine Bildunterschrift
+  if(/PAGEREF\s|w:anchor="_Toc/.test(p))return false;
   const t=(p.match(/<w:t(?:\s[^>]*)?>[^<]*<\/w:t>/g)||[]).map(function(x){return x.replace(/<[^>]+>/g,'');}).join('').replace(/&amp;/g,'&').trim();
   return /^Abb\.\s*\d+\b/.test(t);
 }
@@ -79518,6 +79549,22 @@ function _fdkDurchzaehlen(docXml,startNr,stylesXml){
   let out=xml;
   edits.slice().reverse().forEach(function(e){out=out.substring(0,e.start)+e.xml+out.substring(e.ende);});
   return {xml:out,eigene:eigene,naechste:nr};
+}
+// Darf PAM in dieses Dokument Bildunterschriften mit Word-Zählfeld schreiben? Nur wenn darin kein festes „Abb. N“ steht –
+// weder in einem älteren PAM-Kasten noch als eigene Bildunterschrift. Festes „Abb. 3“ und Zählfeld gemischt ergäben doppelte Nummern.
+// Eine andere Startnummer als 1 bleibt beim festen Text (das Zählfeld beginnt in Word immer bei 1).
+// Rückgabe {ja, grund} – grund sagt Frank, warum es beim festen Text bleibt.
+function _fdkFeldArt(docXml,stylesXml,startNr){
+  if((parseInt(startNr,10)||1)!==1)return {ja:false,grund:'Startnummer nicht 1'};
+  const xml=String(docXml||'');
+  let alt=0,eigene=0;
+  _fdkGliederung(xml,stylesXml||'').forEach(function(it){
+    if(it.art==='pamfoto'){if(_fdkAbbAbsaetze(xml.substring(it.start,it.ende)).length)alt++;return;}
+    if(it.abb)eigene+=it.abb;
+  });
+  if(alt)return {ja:false,grund:alt===1?'1 Foto-Kasten mit fester Nummer im Dokument':alt+' Foto-Kästen mit fester Nummer im Dokument'};
+  if(eigene)return {ja:false,grund:eigene===1?'1 eigene Bildunterschrift mit fester Nummer im Dokument':eigene+' eigene Bildunterschriften mit fester Nummer im Dokument'};
+  return {ja:true,grund:''};
 }
 /* b1024: Zeilen heilen, die Frank in die alte 7-Punkt-Abstandszeile getippt hat (b1023 setzte hinter jeden Kasten einen
    Absatz mit w:line="140" exact und 1-Punkt-Schrift; Word quetscht getippten Text darin – „jopojopj" sah aus wie „lobolobi",
@@ -79609,7 +79656,7 @@ async function _fdkArbeitUmbauen(P){
   const edits=[];
   const schneiden=function(k){if(gruppeVon(k)!=='anhang')edits.push({start:k.start,ende:k.bis,xml:'',rang:0});};   // Anhang-Kästen: der Anhang wird als Ganzes neu gelegt
   const fragment=function(k){let f=docXml.substring(k.start,k.bis);if(k.bis===k.ende)f+=_FDK_P_LEER;return f;};
-  const neuKasten=function(b){const bild=reg(b);erg.neu++;return _fdkBlockXml(bild,0,m,b.text)+_FDK_P_LEER;};
+  const neuKasten=function(b){const bild=reg(b);erg.neu++;return _fdkBlockXml(bild,0,m,b.text,P.feld===true)+_FDK_P_LEER;};
   // {Foto}-Zeilen: nehmen neue Fotos ohne Absatz von oben nach unten (wie b739), die Übersicht die erste
   const anhangNeu=(G.get('anhang')||{fotos:[]}).fotos.filter(function(b){return !kastenVon.has(b);});
   const verbraucht=new Set();
@@ -79646,7 +79693,8 @@ async function _fdkArbeitUmbauen(P){
     }else{
       pos=it.ende;
       bleibt.forEach(schneiden);
-      g.fotos.forEach(function(b){const k=kastenVon.get(b);if(k){teile.push(fragment(k));if(bleibt.indexOf(k)<0)erg.verschoben++;else erg.geblieben++;}else teile.push(neuKasten(b));});
+      // Von einem anderen Absatz hergezogene Kästen dort wegnehmen – sonst stünde das Foto doppelt im Dokument
+      g.fotos.forEach(function(b){const k=kastenVon.get(b);if(k){teile.push(fragment(k));if(bleibt.indexOf(k)<0){schneiden(k);erg.verschoben++;}else erg.geblieben++;}else teile.push(neuKasten(b));});
     }
     if(!teile.length)return;
     if(pos===it.ende&&it.art==='tabelle')teile.unshift(_FDK_P_LEER);   // nach einer Tabelle ein Leerabsatz, sonst verschmilzt Word beide
@@ -79792,6 +79840,12 @@ async function _fdkDocxBauen(startBuf,bilder,opt){
   // b1027: NUR "jpg" zählt – ein vorhandenes "jpeg" (GM-Logo image1.jpeg) deckt unsere fdk_N.jpg nicht ab, Word meldet sonst „beschädigt“
   if(!/Extension="jpg"/i.test(ct))ct=ct.split('</Types>').join('<Default Extension="jpg" ContentType="image/jpeg"/></Types>');
   let nr=parseInt(opt.startNr,10);if(!(nr>0))nr=1;
+  // Bildunterschrift mit Word-Zählfeld nur auf Wunsch (opt.feld) und nur, wenn das Dokument kein festes „Abb. N“ enthält
+  let feld=false,feldGrund='';
+  if(opt.feld===true&&typeof _fdkFeldArt==='function'){
+    let _fSt='';try{const sp=zip.file('word/styles.xml');if(sp)_fSt=await sp.async('string');}catch(e){}
+    const _fa=_fdkFeldArt(docXml,_fSt,nr);feld=_fa.ja;feldGrund=_fa.grund;
+  }
   // b1023: opt.arbeit = in die Arbeitsdatei zurückschreiben; Fotos mit vorhanden:true kommen ohne Bilddaten
   const arbeit=!!(startBuf&&opt.arbeit&&typeof _fdkArbeitUmbauen==='function');
   const liste=(bilder||[]).filter(b=>b&&((b.bytes&&b.bytes.length)||(arbeit&&b.vorhanden)));
@@ -79819,7 +79873,7 @@ async function _fdkDocxBauen(startBuf,bilder,opt){
   const nach=new Map();
   // b1023: Arbeitsdatei – eigener Umbau (bestehende Kästen bleiben), die alten Wege bleiben aus
   let ra=null;
-  if(arbeit){ra=await _fdkArbeitUmbauen({zip:zip,docXml:docXml,liste:liste,opt:opt,m:m,reg:reg,nr:nr,proSeite:proSeite});docXml=ra.docXml;nr=ra.nr;imText=ra.imText;verloren=ra.verloren;platz=ra.platzhalter;leer=ra.leer;}
+  if(arbeit){ra=await _fdkArbeitUmbauen({zip:zip,docXml:docXml,liste:liste,opt:opt,m:m,reg:reg,nr:nr,proSeite:proSeite,feld:feld});docXml=ra.docXml;nr=ra.nr;imText=ra.imText;verloren=ra.verloren;platz=ra.platzhalter;leer=ra.leer;}
   if(!arbeit&&startBuf&&liste.some(b=>b&&b.nach&&!b.plan)){
     let stylesXml='';
     try{const sp=zip.file('word/styles.xml');if(sp)stylesXml=await sp.async('string');}catch(e){}
@@ -79862,7 +79916,7 @@ async function _fdkDocxBauen(startBuf,bilder,opt){
   stellen.forEach(s=>{
     if(!s.b){s.xml='';return;}
     const bild=reg(s.b);
-    s.xml=(s.tabelle?_FDK_P_LEER:'')+_fdkBlockXml(bild,nr,m,s.b.text)+_FDK_P_LEER;
+    s.xml=(s.tabelle?_FDK_P_LEER:'')+_fdkBlockXml(bild,nr,m,s.b.text,feld)+_FDK_P_LEER;
     nr++;
   });
   // von hinten nach vorn ersetzen, damit die gemerkten Stellen gültig bleiben
@@ -79877,7 +79931,7 @@ async function _fdkDocxBauen(startBuf,bilder,opt){
       j++;
       const bild=reg(b);
       if(j>1&&(j-1)%proSeite===0)xml+=_FDK_P_UMBRUCH;        // nach je proSeite Blöcken eine neue Seite
-      xml+=_fdkBlockXml(bild,nr,m,b.text)+_FDK_P_LEER;
+      xml+=_fdkBlockXml(bild,nr,m,b.text,feld)+_FDK_P_LEER;
       nr++;
     }
   }
@@ -79924,6 +79978,7 @@ async function _fdkDocxBauen(startBuf,bilder,opt){
   opt.ergebnis={platzhalter:platz,leer:leer,hinten:(ra?ra.hinten:rest.length),proSeite:proSeite,felder:feldZahl,imText:imText,verloren:verloren,
     arbeit:ra?{neu:ra.neu,verschoben:ra.verschoben,entfernt:ra.entfernt,geblieben:ra.geblieben,fremd:ra.fremd,leerWeg:ra.leerWeg,nummerFehlt:ra.nummerFehlt,nachladen:ra.nachladen,geheilt:ra.geheilt||0}:null};
   if(opt.ergebnis)opt.ergebnis.eigeneAbb=_dzEigene;   // b1181
+  if(opt.ergebnis&&opt.feld===true){opt.ergebnis.feld=feld;opt.ergebnis.feldGrund=feldGrund;}
   return await zip.generateAsync({type:'uint8array',compression:'DEFLATE',compressionOptions:{level:6},mimeType:_FDK_MIME_DOCX});
 }
 
@@ -81864,6 +81919,8 @@ async function _fdkErstellen(ziel){
       Ortstermin:_fdkOrtsterminAusFotos(bilder)
     };
     const bau={startNr:startNr,proSeite:proSeite,platzhalter:true,felder:felder,nurFelder:nurFelder,taskId:String(t.id||'')};   // b1023: taskId = Merkmal „von PAM erstellt"
+    // Bildunterschriften als Word-Zählfeld (Querverweis, Abbildungsverzeichnis, Navigationsbereich) – der Kern entscheidet je Dokument
+    if(!nurFelder)bau.feld=true;
     // b1023: Umbau der Arbeitsdatei – was Frank mit ✕ herausgenommen hat, verschwindet aus der Datei; Übersicht abgewählt = raus
     if(umbau){const _inD=S.gl.inDatei||{};bau.arbeit={entfernen:Object.keys(_inD).filter(function(k){return S.dok.indexOf(k)<0;}).map(function(k){return _inD[k];}),planEntfernen:!!(S.gl.planInDatei&&S.planMoeglich&&!((document.getElementById('fdkPlan')||{}).checked))};}
     // b774: derselbe Vorrat, dieselbe Reihenfolge – nur die Ausgabe unterscheidet sich.
@@ -81929,12 +81986,14 @@ async function _fdkErstellen(ziel){
     const erg=bau.ergebnis||{};
     const platzText=(erg.platzhalter?(' · '+erg.platzhalter+' Platzhalter gefüllt'):'')+(erg.leer?(' · '+erg.leer+' Platzhalter ohne Foto entfernt'):'')+(erg.felder?(' · '+erg.felder+(erg.felder===1?' Feld':' Felder')+' eingesetzt'):'')
       +(erg.imText?(' · '+erg.imText+' unter '+(erg.imText===1?'seinem Absatz':'ihren Absätzen')):'')+(erg.verloren?(' · ⚠ '+erg.verloren+' ohne Absatz hinten angehängt'):'');   // b1021
+    // Welche Art Bildnummer im Dokument steht – Word-Zählfeld oder fester Text (mit Grund)
+    const feldText=(erg.feld===true)?' · Abb.-Nummern als Word-Feld':((erg.feld===false&&erg.feldGrund)?' · Abb.-Nummern als fester Text ('+erg.feldGrund+')':'');
     const ea=erg.arbeit||null;   // b1023: was der Umbau der Arbeitsdatei getan hat
     const umbauText=ea?(' · '+ea.neu+' neu · '+ea.verschoben+' verschoben · '+ea.entfernt+' entfernt · '+ea.geblieben+' unverändert'+(ea.fremd?' · '+ea.fremd+' fremde bleiben':'')+(ea.leerWeg?' · '+ea.leerWeg+' leere Kästen weggeräumt':'')+(ea.geheilt?' · '+ea.geheilt+' gequetschte Zeile'+(ea.geheilt!==1?'n':'')+' gerichtet':'')+(ea.nummerFehlt?' · ⚠ '+ea.nummerFehlt+' Bildtext ohne „Abb. N“ – Nummer dort nicht gesetzt':'')):'';   // b1024: geheilt
     // b778: beim Formular gibt es keine Abbildungen zu melden – dort zählt, was gefüllt wurde.
     sag(nurFelder
       ? ('✓ Fertig: Formular ohne Fotos'+(erg.felder?(' · '+erg.felder+(erg.felder===1?' Feld':' Felder')+' eingesetzt'):' · ⚠ kein Feld gefüllt – stehen die Platzhalter richtig in der Vorlage?')+' · '+ablage)
-      : ('✓ Fertig: '+bilder.length+' Abbildung'+(bilder.length!==1?'en':'')+platzText+umbauText+(fehl.length?' · '+fehl.length+' nicht ladbar':'')+' · '+ablage));
+      : ('✓ Fertig: '+bilder.length+' Abbildung'+(bilder.length!==1?'en':'')+platzText+umbauText+feldText+(fehl.length?' · '+fehl.length+' nicht ladbar':'')+' · '+ablage));
     if(dl)dl.style.display='';
     // b782: „In Word öffnen" nur bei einer Word-Datei, die auch wirklich in Drive liegt –
     // eine Kopie im Download-Ordner hätte keinen Pfad auf G:.
