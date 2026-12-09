@@ -7709,6 +7709,7 @@ body.dark .mv2-kurzinfo-box textarea::placeholder{color:#9A8A50;}
 .pep-card-from{background:var(--bg2);border:0.5px solid var(--border);border-radius:6px;padding:3px 8px;font-size:11px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .pep-card-fromname{font-weight:700;font-size:12px;color:var(--text);}
 .pep-card-fromaddr{font-size:11px;color:var(--text);}
+.pep-card-an{font-weight:700;font-size:11px;color:var(--text);margin-right:2px;}
 .pep-card-dir{font-size:9px;font-weight:700;padding:1px 5px;border-radius:4px;flex-shrink:0;}
 .pep-card-dir.ein{background:#E0F2FE;color:#0369A1;}
 .pep-card-dir.aus{background:#E6F4EA;color:#15803D;}
@@ -10740,7 +10741,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-04 · #1330'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-04-b1330) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-08 · #1331'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-08-b1331) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -41291,6 +41292,7 @@ async function _gmLoadEmailThread(){
       const fromRaw=hdrs.from||'';const fromAddr=(fromRaw.match(/<([^>]+)>/)?.[1]||fromRaw).trim();
       const fromName=(fromRaw.match(/^(.+?)\s*</)?.[1]||fromRaw).replace(/^["']|["']$/g,'').trim();
       return{id:m.id,threadId:m.threadId,subject:hdrs.subject||'',from:fromAddr,fromName,
+        to:(typeof _pamEmpfListe==='function')?_pamEmpfListe(hdrs.to||''):[],
         date:hdrs.date||new Date(parseInt(m.internalDate||'0')).toISOString(),
         preview:(m.snippet||'').substring(0,120),
         direction:myAddrs.includes(fromAddr.toLowerCase())?'gesendet':'eingang',
@@ -42477,7 +42479,7 @@ async function _msLoadEmailThread(){
       try{
         const _f2Base=`conversationId eq '${convId}' and isDraft eq false`;
         const _f2=encodeURIComponent(_deletedFolderId?_f2Base+` and parentFolderId ne '${_deletedFolderId}'`:_f2Base);
-        const r2=await fetch(`https://graph.microsoft.com/v1.0/me/messages?$filter=${_f2}&$select=id,subject,from,receivedDateTime,internetMessageId,bodyPreview,isDraft,hasAttachments,parentFolderId&$top=100`,
+        const r2=await fetch(`https://graph.microsoft.com/v1.0/me/messages?$filter=${_f2}&$select=id,subject,from,toRecipients,receivedDateTime,internetMessageId,bodyPreview,isDraft,hasAttachments,parentFolderId&$top=100`,
           {headers:{Authorization:'Bearer '+_msActiveToken}});
         if(!r2.ok){const _e2=await r2.json().catch(()=>({}));console.warn('[MS] Thread',convId,':',_e2.error?.message);continue;}
         const d2=await r2.json();
@@ -42492,6 +42494,7 @@ async function _msLoadEmailThread(){
       subject:m.subject||'',
       from:m.from?.emailAddress?.address||'',
       fromName:m.from?.emailAddress?.name||'',
+      to:(typeof _pamEmpfListe==='function')?_pamEmpfListe(m.toRecipients||[]):[],   // Empfänger: im Mail-Fenster „An:“
       date:m.receivedDateTime||'',
       preview:_msCleanPreview(m.bodyPreview||''),
       direction:_b858Richtung(m,myAddrs,_sentFolderId),   // b858: zwei Quellen statt einer
@@ -42643,6 +42646,7 @@ function _pamMsSuchZeile(e,myAddrs,sentFolderId){
     subject:m.subject||'',
     from:(m.from&&m.from.emailAddress&&m.from.emailAddress.address)||'',
     fromName:(m.from&&m.from.emailAddress&&m.from.emailAddress.name)||'',
+    to:(typeof _pamEmpfListe==='function')?_pamEmpfListe(m.toRecipients||[]):[],
     date:m.receivedDateTime||'',
     preview:_msCleanPreview(m.bodyPreview||''),
     direction:_b858Richtung(m,myAddrs,sentFolderId),
@@ -42704,7 +42708,7 @@ async function _pamMsMehrSuchen(tage){
   let fehler=0;
   const suche=async function(tok,q){
     try{
-      const r=await fetch('https://graph.microsoft.com/v1.0/me/messages?$search=%22'+encodeURIComponent(q)+'%22&$top=50&$select=id,subject,from,receivedDateTime,internetMessageId,bodyPreview,isDraft,hasAttachments,parentFolderId,conversationId',kopf(tok));
+      const r=await fetch('https://graph.microsoft.com/v1.0/me/messages?$search=%22'+encodeURIComponent(q)+'%22&$top=50&$select=id,subject,from,toRecipients,receivedDateTime,internetMessageId,bodyPreview,isDraft,hasAttachments,parentFolderId,conversationId',kopf(tok));
       if(!r.ok){fehler++;console.warn('[b1056] Suche „'+q+'" HTTP '+r.status);return[];}
       const d=await r.json();
       console.log('[b1056] Suche „'+q+'": '+((d.value||[]).length)+' Treffer');
@@ -43949,6 +43953,8 @@ function _pamSucheTrifft(x,q){
 function _emMailTrifft(e,q){
   const m=(e&&e.data)||e||{};const k=function(s){return String(s||'').toLowerCase();};
   if(k(m.subject).includes(q)||k(m.sender).includes(q)||k(m.from).includes(q)||k(m.fromName).includes(q)||k(m.fromAddress).includes(q)||k(m.name).includes(q))return true;
+  // auch der Empfänger: sein Name oder seine Adresse findet die Mail, die an ihn ging
+  if(typeof _pamEmpfVon==='function'&&_pamEmpfVon(m).some(function(x){return k(x.name).includes(q)||k(x.addr).includes(q);}))return true;
   const d=m.date||m.receivedDateTime||m.sentDateTime;
   // Datum in allen Schreibweisen, die Frank tippen koennte: 4.9.2026 (Browser-Standard),
   // 04.09.2026 und 04.09.26 (so steht es in der Karte).
@@ -66518,7 +66524,7 @@ function _pepSucheEinbauen(list,ov,taskOverride,zeigeAusgeblendete,gesamt,treffe
   wrap.style.cssText='position:sticky;top:0;z-index:1;padding:6px 8px;border-bottom:1px solid var(--border);background:var(--bg2);flex-shrink:0;';
   const inp=D.createElement('input');
   inp.type='text';inp.id='pepSuche';inp.value=_pepSuchtext;
-  inp.placeholder='🔍 In dieser Karte suchen – Betreff, Absender, Datum …';
+  inp.placeholder='🔍 In dieser Karte suchen – Betreff, Absender, Empfänger, Datum …';
   inp.style.cssText='width:100%;box-sizing:border-box;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font-size:12px;';
   const neuZeichnen=function(){
     const pos=inp.selectionStart;
@@ -66623,7 +66629,8 @@ function _pepStandZeigen(task){
   if(typeof _pmfStandZeigen==='function')_pmfStandZeigen(task);   // b1167: auch im eigenen Mail-Fenster
 }
 function _pepMailSchluessel(task){
-  return ((task&&task.msThreadMessages)||[]).map(function(m){return (m&&(m.id||m.internetMessageId))||'';}).join('|');
+  // „+“ = Empfänger bekannt: kommen sie beim Nachsehen erstmals dazu, zeichnet das offene Fenster neu (Kärtchen zeigt dann „An:“)
+  return ((task&&task.msThreadMessages)||[]).map(function(m){return ((m&&(m.id||m.internetMessageId))||'')+((m&&Array.isArray(m.to)&&m.to.length)?'+':'');}).join('|');
 }
 async function _pepNachsehen(task,ov,taskOverride,zeigeAusgeblendete,Z){
   if(!task||!_pepHatOutlook(task)||!_pepOutlookAngemeldet())return;
@@ -66870,6 +66877,65 @@ function _pamAbsLesbar(s){
   }else if(_pamExAdr(t))t='';
   return t;
 }
+// Empfänger einer Mail als Liste [{name,addr}]. Nimmt, was die Quelle liefert: Outlook (toRecipients),
+// die Kopfzeile „To:“ als Text (Gmail, .eml) oder die schon gespeicherte Liste (Feld „to“ der Verlaufszeilen).
+// Interne Exchange-Adressen („/O=…“) werden nicht gezeigt, nur der Name – wie beim Absender.
+function _pamEmpfListe(roh){
+  const aus=[];
+  const dazu=function(name,addr){
+    name=String(name==null?'':name).trim().replace(/^["']+|["']+$/g,'').trim();
+    addr=String(addr==null?'':addr).trim().replace(/^<+|>+$/g,'').trim();
+    if(_pamExAdr(addr))addr='';
+    if(name&&addr&&name.toLowerCase()===addr.toLowerCase())name='';
+    if(name||addr)aus.push({name:name,addr:addr});
+  };
+  if(Array.isArray(roh)){
+    roh.forEach(function(r){
+      if(!r)return;
+      if(typeof r==='string'){_pamEmpfListe(r).forEach(function(x){aus.push(x);});return;}
+      const e=r.emailAddress||r;
+      dazu(e.name,e.address!=null?e.address:e.addr);
+    });
+    return aus;
+  }
+  // Text: an Komma oder Semikolon trennen, aber nicht innerhalb von "…" oder <…>
+  const s=String(roh==null?'':roh),teile=[];
+  let teil='',inQ=false,inW=false;
+  for(let i=0;i<s.length;i++){
+    const c=s.charAt(i);
+    if(c==='"'&&!inW)inQ=!inQ;else if(c==='<'&&!inQ)inW=true;else if(c==='>'&&!inQ)inW=false;
+    if((c===','||c===';')&&!inQ&&!inW){teile.push(teil);teil='';}else teil+=c;
+  }
+  teile.push(teil);
+  teile.forEach(function(p){
+    p=p.trim();if(!p)return;
+    const m=p.match(/^([\s\S]*?)<([^>]*)>\s*$/);
+    if(m)dazu(m[1],m[2]);else if(p.indexOf('@')>=0)dazu('',p);else dazu(p,'');
+  });
+  return aus;
+}
+// Empfänger einer Mail-Zeile: gespeichert („to“), roh von Outlook („toRecipients“) oder aus der .eml-Ablage („recipient“)
+function _pamEmpfVon(d){
+  if(!d)return [];
+  if(Array.isArray(d.to)&&d.to.length)return _pamEmpfListe(d.to);
+  if(Array.isArray(d.toRecipients)&&d.toRecipients.length)return _pamEmpfListe(d.toRecipients);
+  if(typeof d.to==='string'&&d.to.trim())return _pamEmpfListe(d.to);
+  if(d.recipient)return _pamEmpfListe(d.recipient);
+  return [];
+}
+// Ganze Zeile für den Kopf der Vorschau – geschrieben wie die Zeile „Von:“: "Name" <adresse>, …
+function _pamEmpfText(liste){
+  return (liste||[]).map(function(e){return e.name&&e.addr?'"'+e.name+'" <'+e.addr+'>':(e.name||e.addr);}).filter(Boolean).join(', ');
+}
+// Kasten im Listen-Kärtchen einer GESENDETEN Mail: „An:“ und der erste Empfänger, bei mehreren „+ N weitere“.
+// Leer, wenn kein Empfänger bekannt ist – dann bleibt der Absender-Kasten wie bisher.
+function _pamEmpfKastenHtml(liste,esc){
+  if(!liste||!liste.length)return '';
+  const e=liste[0],w=liste.length-1;
+  const kopf=e.name?'<span class="pep-card-fromname">'+esc(e.name)+'</span>':'<span class="pep-card-fromaddr">'+esc(e.addr)+'</span>';
+  const rest=w>0?' <span class="pep-card-fromaddr">+ '+w+' weitere</span>':((e.name&&e.addr)?' <span class="pep-card-fromaddr">'+esc(e.addr)+'</span>':'');
+  return '<span class="pep-card-an">An:</span> '+kopf+rest;
+}
 // b1163: Zahl fuer den Knopf „🗄 Ablage“ - gezaehlt wie in der Mail-Ablage (_openEmailThumbnailGrid)
 function _pamAblageZahl(task){
   try{
@@ -66996,8 +67062,10 @@ function _openPamEmailPreview(startIdx,taskOverride,zeigeAusgeblendete,ziel){
       const typeLabel=m.type==='ms'?'Outlook':m.type==='gmail'?'Gmail':'EML';
       const _dirMarke=d.direction==='gesendet'?'<span class="pep-card-dir aus">Gesendet</span>':(d.direction==='eingang'?'<span class="pep-card-dir ein">Eingang</span>':'');
       const card=D.createElement('div');card.className='pep-card';
+      // gesendete Mail: im Kasten steht, an wen sie ging – der Absender (man selbst) steht rechts im Kopf
+      const _anKasten=(d.direction==='gesendet'&&typeof _pamEmpfKastenHtml==='function'&&typeof _pamEmpfVon==='function')?_pamEmpfKastenHtml(_pamEmpfVon(d),_escHtml):'';
       card.innerHTML='<div class="pep-card-subject">'+_escHtml(subject)+'</div>'
-        +'<div class="pep-card-from">'+(_fnName?'<span class="pep-card-fromname">'+_escHtml(_fnName)+'</span>':'')+(_fnName&&_fnAddr?' ':'')+(_fnAddr?'<span class="pep-card-fromaddr">'+_escHtml(_fnAddr)+'</span>':'')+'</div>'
+        +'<div class="pep-card-from">'+(_anKasten||((_fnName?'<span class="pep-card-fromname">'+_escHtml(_fnName)+'</span>':'')+(_fnName&&_fnAddr?' ':'')+(_fnAddr?'<span class="pep-card-fromaddr">'+_escHtml(_fnAddr)+'</span>':'')))+'</div>'
         +'<div class="pep-card-meta">'+_dirMarke+'<span class="pep-card-type '+m.type+'">'+typeLabel+'</span>'+(dateLabel?'<span>'+_escHtml(dateLabel)+'</span>':'')+'</div>';
       // b636: Verlaufszeilen (Outlook/Gmail) einzeln ausblendbar – 🚫 blendet aus,
       // im Zeige-Modus sind ausgeblendete gedimmt und 👁 holt sie zurück.
@@ -67147,6 +67215,7 @@ async function _pepLoadPreview(m,task,previewEl){
   const dateStr=d.date||d.receivedDate||'';
   let dateLabel='';
   if(dateStr){try{const dt=new Date(dateStr);dateLabel=isNaN(dt)?String(dateStr):dt.toLocaleString('de-DE');}catch(e){dateLabel='';}}
+  const _anZeile=(typeof _pamEmpfText==='function'&&typeof _pamEmpfVon==='function')?_pamEmpfText(_pamEmpfVon(d)):'';   // an wen die Mail ging
   const fullBtn=m.type==='ms'?'typeof _msOpenMailOverlay!==\'undefined\'&&_msOpenMailOverlay(\''+_jsa(task.id)+'\','+m.idx+')'
     :m.type==='gmail'?'typeof _gmOpenMailOverlay!==\'undefined\'&&_gmOpenMailOverlay(\''+_jsa(task.id)+'\','+m.idx+')'
     :'_openEmailOrigInlinePreview({fileId:\''+( d.fileId||'')+'\'})';
@@ -67155,6 +67224,7 @@ async function _pepLoadPreview(m,task,previewEl){
       +'<div class="pep-preview-subject">'+_escHtml(subject)+'</div>'
       +'<div class="pep-preview-meta">'
         +'<div><strong>Von:</strong> '+_escHtml(from)+'</div>'
+        +(_anZeile?'<div><strong>An:</strong> '+_escHtml(_anZeile)+'</div>':'')
         +(dateLabel?'<div><strong>Datum:</strong> '+_escHtml(dateLabel)+'</div>':'')
       +'</div>'
       +(m.ablageStatt404?'<div class="pep-ablage-hinweis" style="margin:4px 0;padding:5px 9px;border-radius:7px;background:rgba(230,126,34,.16);font-size:12px;color:var(--text1);">📁 Kopie aus der Ablage – in Outlook ist die Mail unter ihrer Kennung nicht mehr da (Papierkorb oder verschoben?)</div>':'')   // b1166
@@ -71369,7 +71439,7 @@ function _renderEmailMailList(){
   const _such=document.createElement('div');
   // b926: Frank am 07.09.2026: „Wie kann ich die Suche zurücksetzen?" – ✕ rechts im Feld und Escape.
   _such.style.cssText='padding:6px 8px;border-bottom:1px solid var(--border);flex-shrink:0;position:relative;';
-  _such.innerHTML='<input type="text" id="emMailSuche" value="'+esc(_emMailSuchtext)+'" placeholder="🔍 In dieser Karte suchen – Betreff, Absender, Datum, Datei …" oninput="_emMailSucheGeaendert(this.value)" onkeydown="if(event.key===\'Escape\'&&this.value){event.stopPropagation();event.preventDefault();_emMailSucheLeeren();}" autocomplete="off" style="width:100%;box-sizing:border-box;padding:6px 26px 6px 9px;border-radius:6px;border:1.5px solid #378ADD;background:var(--bg);color:var(--text);font-size:calc(12px * var(--modal-scale,1));">'
+  _such.innerHTML='<input type="text" id="emMailSuche" value="'+esc(_emMailSuchtext)+'" placeholder="🔍 In dieser Karte suchen – Betreff, Absender, Empfänger, Datum, Datei …" oninput="_emMailSucheGeaendert(this.value)" onkeydown="if(event.key===\'Escape\'&&this.value){event.stopPropagation();event.preventDefault();_emMailSucheLeeren();}" autocomplete="off" style="width:100%;box-sizing:border-box;padding:6px 26px 6px 9px;border-radius:6px;border:1.5px solid #378ADD;background:var(--bg);color:var(--text);font-size:calc(12px * var(--modal-scale,1));">'
     +(_emMailSuchtext?'<button type="button" id="emMailSucheX" onclick="_emMailSucheLeeren()" title="Suche zurücksetzen (oder Escape drücken)" style="position:absolute;right:15px;top:50%;transform:translateY(-50%);width:18px;height:18px;padding:0;line-height:1;border:none;border-radius:50%;background:var(--bg3);color:var(--text2);cursor:pointer;font-size:calc(11px * var(--modal-scale,1));">✕</button>':'');
   el.appendChild(_such);
   // 4. Thread-Liste (scrollbar)
