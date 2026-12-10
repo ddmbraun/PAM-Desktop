@@ -10757,7 +10757,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-10 · #1341'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-10-b1341) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-10 · #1342'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-10-b1342) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -12620,11 +12620,16 @@ async function _pamReDateiGewaehlt(e){
   if(!Array.isArray(taskAttachments))taskAttachments=[];
   const liste=taskAttachments;
   const vorher=liste.slice();
-  await handleFileAttach(e);
+  const erg=await handleFileAttach(e);
   let neu=0;
   liste.forEach(function(a){if(a&&vorher.indexOf(a)<0){a.re=true;neu++;}});
+  // Lag die Datei schon an der Karte und wurde deshalb nicht noch einmal abgelegt, wird die vorhandene markiert.
+  let vorhanden=0;
+  if(erg&&Array.isArray(erg.schonDa))erg.schonDa.forEach(function(a){if(a&&!a.re){a.re=true;vorhanden++;}});
+  if(vorhanden&&typeof showToast==='function')showToast('🧾 '+(vorhanden===1?'Die vorhandene Datei ist':vorhanden+' vorhandene Dateien sind')+' jetzt als Rechnung markiert','success',4000);
   if(neu)_pamReFrageOffen=true; // b1243: Frage „RE geschrieben abhaken?“ – gezeichnet über _pamAbgReZeichnen unten, nur solange der Haken leer ist
-  if(neu){renderAttachList();scheduleTaskFieldSave();}
+  if(vorhanden)_pamReFrageOffen=true;
+  if(neu||vorhanden){renderAttachList();scheduleTaskFieldSave();}
   _pamAbgReZeichnen();
 }
 // ══ b1009: Hilfe beim Haken „🔨 In Ausführung" ═══════════════════════════════
@@ -32389,6 +32394,32 @@ async function _pamZipVorab(files){
   }
   return erg;
 }
+// Liegt diese Datei schon unter „Dokumente“ der offenen Karte? Verglichen wird wie beim Hineinziehen einer Mail:
+// Name ohne Leerzeichen und Größe. Rückgabe art: da = dieselbe Datei · unsicher = gleicher Name, an der Karte ist
+// aber keine Größe vermerkt · neu. Hier zählen auch Dateien, die aus einer Mail kamen – es geht um die Liste
+// „Dokumente“. Zuerst wird die Arbeitskopie gelesen (eine Markierung zeigt sich dort sofort), dann die gespeicherte
+// Karte, denn sie kann Einträge führen, die im offenen Fenster noch fehlen.
+function _pamAnhangSchonDa(datei){
+  const neu={art:'neu',eintrag:null};
+  if(!datei||!datei.name||typeof _b852Schluessel!=='function')return neu;
+  const arbeit=(typeof taskAttachments!=='undefined'&&Array.isArray(taskAttachments))?taskAttachments:[];
+  let karte=null;
+  try{
+    const id=((document.getElementById('taskId')||{}).value)||'';
+    if(id&&typeof findTaskById==='function')karte=findTaskById(id);
+  }catch(e){}
+  const liste=arbeit.concat((karte&&Array.isArray(karte.attachments)&&karte.attachments!==arbeit)?karte.attachments:[]);
+  const groesse=Number(datei.size)||0;
+  const name0=_b852Schluessel(datei.name,0);
+  let ohneGroesse=null;
+  for(const a of liste){
+    if(!a||!a.name||_b852Schluessel(a.name,0)!==name0)continue;
+    const ga=Number(a.size)||0;
+    if(groesse&&ga===groesse)return {art:'da',eintrag:a};
+    if(!ga&&!ohneGroesse)ohneGroesse=a;
+  }
+  return ohneGroesse?{art:'unsicher',eintrag:ohneGroesse}:neu;
+}
 async function handleFileAttach(e){
   let files=[...e.target.files];
   if(!files.length)return;
@@ -32407,6 +32438,25 @@ async function handleFileAttach(e){
   // (Bilder) ist raus: ein Dokument im Bilder-Ordner ergibt keinen Sinn.
   const _wurzelId=_ezFolderId((document.getElementById('tGDOrdner')?.value||'').trim());
   const folderId=_ezFolderId((document.getElementById('tDokOrdner')?.value||'').trim())||_wurzelId;
+
+  // Doppelschutz: liegt dieselbe Datei schon unter „Dokumente“ dieser Karte, wird sie nicht noch einmal abgelegt.
+  // Gleicher Name ohne Leerzeichen und gleiche Größe gelten als dieselbe Datei, eine andere Größe als neue Fassung.
+  // Ist an der Karte zu dem Namen keine Größe vermerkt (etwa nach „🔄 Aus Ordner einlesen“), fragt PAM einmal für
+  // alle solchen Dateien, bevor etwas hochgeladen wird. Videos gehen zu den Fotos und werden hier nicht verglichen.
+  const _dopDa=[],_dopNamen=[],_dopNein=[];
+  let _dopJa=false;
+  if(typeof _pamAnhangSchonDa==='function'){
+    const _dopFrag=[];
+    files.forEach(function(f){
+      if(_fileIsVideo(f))return;
+      if(_pamAnhangSchonDa(f).art==='unsicher'&&_dopFrag.indexOf(f.name)<0)_dopFrag.push(f.name);
+    });
+    if(_dopFrag.length){
+      const _dopWer=_dopFrag.length===1?'„'+_dopFrag[0]+'“ liegt dem Namen nach schon an der Karte.'
+        :_dopFrag.length+' Dateien liegen dem Namen nach schon an der Karte:\n'+_dopFrag.map(function(n){return '• '+n;}).join('\n');
+      _dopJa=confirm(_dopWer+'\n\nDort ist keine Größe vermerkt – ob es dieselbe Datei ist, kann PAM nicht sagen.\n\nTrotzdem noch einmal ablegen?');
+    }
+  }
 
   for(const file of files){
     const mime=file.type||'application/octet-stream';
@@ -32441,6 +32491,13 @@ async function handleFileAttach(e){
         showToast('⚠ Kein Drive/Ordner verbunden – Video kann nicht in Fotos/Videos abgelegt werden.','error',6000);
       }
       continue;
+    }
+
+    // Liegt sie schon da, nicht noch einmal ablegen. Dieselbe Datei zweimal in einem Zug: die zweite findet die erste.
+    if(typeof _pamAnhangSchonDa==='function'){
+      const _dop=_pamAnhangSchonDa(file);
+      if(_dop.art==='da'){_dopDa.push(_dop.eintrag);_dopNamen.push(file.name);continue;}
+      if(_dop.art==='unsicher'&&!_dopJa){_dopNein.push(_dop.eintrag);continue;}
     }
 
     // ── Drive-Upload (bevorzugt) ──────────────────────────────────────────
@@ -32487,6 +32544,13 @@ async function handleFileAttach(e){
       reader.readAsDataURL(file);
     });
   }
+  // Meldung bleibt 8 s stehen wie bei den Mail-Wegen. Die Rückgabe nennt die vorhandenen Einträge – „📎 RE ablegen“
+  // markiert dann die vorhandene Datei als Rechnung.
+  if(_dopDa.length){
+    const _dopText=_dopDa.length===1?'„'+_dopNamen[0]+'“ lag':_dopDa.length+' Dateien lagen';
+    showToast('📎 '+_dopText+' schon an der Karte – nicht doppelt abgelegt','info',8000);
+  }
+  return {schonDa:_dopDa.concat(_dopNein)};
 }
 // ══ b1123: Links als Dokument (Frank 07.10.2026) ══════════════════════════════════════
 // „Ich will den Link so wie ein Dokument abspeichern, dass ich ihn wieder aufrufen kann."
