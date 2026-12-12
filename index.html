@@ -10768,7 +10768,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-11 · #1350'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-11-b1350) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-12 · #1351'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-12-b1351) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -70496,10 +70496,44 @@ function _pamErledigtKnopfStil(erl){
   const fl=document.getElementById('pamAnrufFaellig');
   if(erl&&fl&&fl.style)fl.style.display='none';
 }
+// „↺ Wieder offen“ öffnet auch die Anruf-Termine wieder, die mit dem abgehakten Anruf erledigt wurden – sonst erinnert in
+// „Heute“ nichts mehr mit Datum an den Anruf. Gibt zurück, wie viele wieder offen sind.
+// Welche das sind, sagt das Bautagebuch: die Zeile „✓ 📞 Terminart · Tag“ ab dem Zeitpunkt des abgehakten Anrufs (seit).
+// Früher von Hand abgehakte Anruf-Termine bleiben erledigt.
+// ⛔ Kein eigenes Kartenfeld dafür – das Handy kennt PC-Felder nur über seine eigene Liste.
+// ⛔ Ist die Karte gerade im Auftragsfenster offen, führt das Fenster eigene Listen (Termine, Bautagebuch): dann über den Kreis-Weg.
+// ⛔ Speichert nicht selbst – das tut der Aufrufer genau einmal. Schreibt nichts ins Bautagebuch (wie der Kreis beim Wieder-Öffnen).
+function _pamAnrufTermineZurueck(t,seit){
+  const k=(typeof _PAM_BW!=='undefined'&&_PAM_BW)?_PAM_BW.anruf:null;
+  const ab=Date.parse(String(seit||''));
+  if(!t||!k||!Array.isArray(k.typen)||isNaN(ab))return 0;
+  let imFenster=false;
+  try{
+    const idEl=document.getElementById('taskId'),fenster=document.getElementById('taskModal');
+    imFenster=!!(idEl&&String(idEl.value)===String(t.id)&&fenster&&fenster.classList.contains('open')&&typeof taskAufgaben!=='undefined'&&Array.isArray(taskAufgaben));
+  }catch(e){}
+  const liste=imFenster?taskAufgaben:(Array.isArray(t.aufgaben)?t.aufgaben:[]);
+  const buch=imFenster?((typeof taskNotizVerlauf!=='undefined'&&Array.isArray(taskNotizVerlauf))?taskNotizVerlauf:[]):(Array.isArray(t.notizVerlauf)?t.notizVerlauf:[]);
+  const dabei=function(a){
+    if(!a||!a.erledigt||k.typen.indexOf(a.typ)<0)return false;
+    const tag=a.datum?String(a.datum).split('-').reverse().join('.'):'';
+    const zeile='✓ 📞 '+a.typ+(tag?' · '+tag:'');
+    return buch.some(function(n){return !!n&&n.text===zeile&&Date.parse(n.ts)>=ab;});
+  };
+  const zu=liste.filter(dabei);
+  if(imFenster){
+    zu.forEach(function(a){if(typeof erledigtAufgabe==='function')erledigtAufgabe(a.id);});
+    if(zu.length&&typeof _tzListeZeichne==='function')_tzListeZeichne(true);
+    return zu.filter(function(a){return !a.erledigt;}).length;
+  }
+  zu.forEach(function(a){a.erledigt=false;});
+  return zu.length;
+}
 // „↺ Wieder offen“: Haken zurück, Datum weg. Bei offener Karte auch deren zwei Kästchen setzen (b591-Falle, wie bei „Anruf erledigt“).
 function _pamAnrufWiederOffen(taskId){
   const t=(typeof findTaskById==='function')?findTaskById(taskId):null;
   if(!t)return;
+  const seit=t.anrufErledigtAm; // vor dem Leeren merken: ab hier zählen die mit abgehakten Termine
   t.anrufOffen=true;
   t.anrufErledigtAm='';
   try{
@@ -70508,9 +70542,11 @@ function _pamAnrufWiederOffen(taskId){
       ['_hdrAnrufCb','taskAnrufOffenCb'].forEach(function(id){const cb=document.getElementById(id);if(cb)cb.checked=true;});
     }
   }catch(e){}
+  let mit=0;
+  try{mit=(typeof _pamAnrufTermineZurueck==='function')?_pamAnrufTermineZurueck(t,seit):0;}catch(e){console.warn('[Anrufliste] Termin wieder öffnen:',e);}
   autoSave();render();
   _pamAnrufRender();
-  showToast('↺ Wieder offen: '+(t.title||'(kein Titel)')+' – steht im Reiter „📞 Offen“','success',3500);
+  showToast('↺ Wieder offen: '+(t.title||'(kein Titel)')+' – steht im Reiter „📞 Offen“'+(mit?' · Termin „Anruf bis“ ist auch wieder offen':''),'success',mit?5000:3500);
 }
 function _pamErledigtRender(el,cnt){
   const alleRoh=_pamErledigtSammle();
@@ -70567,7 +70603,7 @@ function _pamErledigtRender(el,cnt){
       +((typeof _pamErledigtWahlZeilen==='function')?_pamErledigtWahlZeilen(t,sid):'') // die gewählten Anrufe mit Ergebnis – Notiz nachtragen, ohne die Karte wieder zu öffnen
       +'<div style="display:flex;gap:6px;flex-wrap:wrap;">'
       +'<button onclick="_pamAnrufKarte(\''+sid+'\')" title="Öffnet die Karte" style="'+knopf+'">📂 Karte öffnen</button>'
-      +'<button onclick="_pamAnrufWiederOffen(\''+sid+'\')" title="Setzt das Häkchen 📞 Anruf wieder – die Karte steht dann wieder unter „Offen“" style="'+knopf+'">↺ Wieder offen</button>'
+      +'<button onclick="_pamAnrufWiederOffen(\''+sid+'\')" title="Setzt das Häkchen 📞 Anruf wieder – die Karte steht dann wieder unter „Offen“. Der dabei abgehakte Termin „Anruf bis“ ist dann auch wieder offen." style="'+knopf+'">↺ Wieder offen</button>'
       +'</div></div>';
   });
   if(liste.length>MAXK)html+='<div style="padding:8px 10px;font-size:13px;color:var(--text2);">… '+(liste.length-MAXK)+' weitere nicht angezeigt</div>';
