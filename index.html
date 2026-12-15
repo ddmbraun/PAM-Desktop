@@ -10772,7 +10772,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-15 · #1377'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-15-b1377) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-15 · #1378'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-15-b1378) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -41192,6 +41192,31 @@ function _dfbSearchNavInto(id,name){
 // Desktop" auf G: voraus; in einer Geteilten Ablage stimmt der obere Teil des Pfades nicht,
 // darauf wird hingewiesen statt still etwas Falsches zu liefern.
 const _PAM_DRIVE_LW='G:\\Meine Ablage';
+// Chrome lässt das Kopieren nur rund 5 Sekunden nach dem Klick zu (gemessen 15.12.2026: 4,5 s geht, 5,5 s nicht). Die Suche
+// in Drive dauert oft länger. Deshalb wird das Kopieren sofort beim Klick angemeldet und der Pfad nachgereicht – das geht auch
+// nach 15 Sekunden. ⛔ Immer VOR dem ersten await aufrufen. abbrechen() lässt die Zwischenablage, wie sie war.
+function _pamPfadVormerken(){
+  let gib=null,weg=null,lauf=null;
+  try{
+    if(navigator.clipboard&&navigator.clipboard.write&&typeof ClipboardItem!=='undefined'){
+      const inhalt=new Promise(function(ja,nein){gib=ja;weg=nein;});
+      inhalt.catch(function(){});
+      lauf=navigator.clipboard.write([new ClipboardItem({'text/plain':inhalt})]).then(function(){return true;},function(){return false;});
+    }
+  }catch(e){lauf=null;}
+  return {
+    nachreichen:async function(pfad){
+      if(lauf){
+        gib(new Blob([pfad],{type:'text/plain'}));
+        // Antwortet der Browser nicht, darf das Fenster nicht ausbleiben
+        if(await Promise.race([lauf,new Promise(function(r){setTimeout(function(){r(false);},1500);})]))return true;
+      }
+      try{await navigator.clipboard.writeText(pfad);return true;}
+      catch(e){console.warn('[Pfad] Zwischenablage:',e);return false;}
+    },
+    abbrechen:function(){if(weg)weg(new Error('kein Pfad'));}
+  };
+}
 async function _pamDrivePfad(ordnerId){
   if(typeof gdriveToken==='undefined'||!gdriveToken)throw new Error('Drive ist nicht verbunden');
   const teile=[];let id=ordnerId,tiefe=0,geteilt=false;
@@ -41218,27 +41243,29 @@ async function _pamDokPfadKopieren(){
     const nasWert=((document.getElementById('tNAS')||{}).value||'').trim();
     const km=/^\\\\[^\\]+\\kunden\\(.+)$/i.exec(nasWert);
     let wurzel='';
+    const kopie=_pamPfadVormerken();
     try{const st=await fetch('/api/stand',{cache:'no-store'}).then(function(r){return r.json();});wurzel=(st&&st.kundenWurzel)||'';}catch(e){}
     if(km&&wurzel){
       const pfad=wurzel+'\\'+km[1];
-      let kopiert=false;
-      try{await navigator.clipboard.writeText(pfad);kopiert=true;}catch(e){}
+      const kopiert=await kopie.nachreichen(pfad);
       _pamPfadFenster(pfad,kopiert,false);
       return;
     }
+    kopie.abbrechen();
     showToast('⚠ Notbetrieb: Pfad hier nicht ermittelbar'+(km?' (der Helfer kennt den Kundenordner nicht)':' – am Auftrag ist kein NAS-Kundenpfad hinterlegt'),'warning',6000);
     return;
   }
   const gid=s=>(typeof _extractFolderIdFromUrl==='function')?_extractFolderIdFromUrl(((document.getElementById(s)||{}).value)||''):'';
   const fid=gid('tDokOrdner')||gid('tGDOrdner');
   if(!fid){showToast('⚠ Am Auftrag ist kein Dokumente- oder Projektordner hinterlegt','warning',5000);return;}
+  const kopie=_pamPfadVormerken();
   try{
     showToast('⏳ Pfad wird ermittelt…','info',3000);
     const erg=await _pamDrivePfad(fid);
-    let kopiert=false;
-    try{await navigator.clipboard.writeText(erg.pfad);kopiert=true;}catch(e){console.warn('[Pfad] Zwischenablage:',e);}
+    const kopiert=await kopie.nachreichen(erg.pfad);
     _pamPfadFenster(erg.pfad,kopiert,erg.geteilt);
   }catch(e){
+    kopie.abbrechen();
     console.warn('[Pfad]',e);
     showToast('⚠ '+((e&&e.message)||'Pfad nicht ermittelbar'),'error',7000);
   }
@@ -41431,22 +41458,25 @@ function _pamPfadFenster(pfad,kopiert,geteilt,opt){
   bx.innerHTML='<div style="font-size:15px;font-weight:700;margin-bottom:6px;">'+(opt.titel?esc(opt.titel):'📁 Ordner am Rechner')+'</div>' /* b1105: Titel, Hinweis und Knopftext lassen sich vorgeben */
     +'<div style="font-size:12px;color:var(--text2);margin-bottom:10px;">'
       +(kopiert&&opt.nachKopie?esc(opt.nachKopie):kopiert?'Der Pfad liegt in der Zwischenablage.'+_pamTastenHilfe() /* nachKopie = eigener Text */
-               :(opt.hinweis?esc(opt.hinweis):'Die Zwischenablage ließ sich nicht beschreiben – Pfad bitte von Hand markieren und kopieren.'))
+               :(opt.hinweis?esc(opt.hinweis):'Auf „📋 Kopieren und schließen“ klicken, dann liegt der Pfad in der Zwischenablage.'+_pamTastenHilfe()))
     +'</div>'
     +'<input type="text" id="_pamPfadFeld" readonly value="'+esc(pfad)+'" style="width:100%;box-sizing:border-box;background:var(--bg3);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:13px;padding:9px 10px;font-family:monospace;">'
     +'<div id="_pamPfadLaenge" style="font-size:11px;color:'+(langOk?'var(--text2)':_pamLaengeZeile(pfad).farbe)+';margin-top:5px;">'+(langOk?laenge+' Zeichen – passt zum Einfügen':_pamLaengeZeile(pfad).text)+'</div>'
     +warn
     +(geteilt?'<div style="font-size:12px;color:#b45309;margin-top:8px;">⚠ Dieser Ordner liegt in einer <b>Geteilten Ablage</b>. Dort beginnt der Pfad am Rechner mit <b>G:\\Geteilte Ablagen\\…</b> – der obere Teil oben stimmt dann nicht.</div>':'')
     +(opt.ohneWord?'':'<div style="font-size:11px;color:var(--text2);margin-top:8px;">In Word bearbeiten und mit <b>Strg+S</b> speichern – Drive lädt die Datei von selbst wieder hoch. Es bleibt dieselbe Datei, nichts muss zurückgespeichert werden.</div>')
-    +'<div style="display:flex;gap:8px;margin-top:14px;justify-content:flex-end;">'
+    +'<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;justify-content:flex-end;">'
     +(kuerzbar?'<button type="button" id="_pamPfadKurz" style="padding:8px 14px;border-radius:8px;background:#b45309;color:#fff;border:none;font-size:13px;font-weight:700;cursor:pointer;">✂ Namen kürzen und kopieren</button>':'')
-    +'<button type="button" id="_pamPfadKop" style="padding:8px 14px;border-radius:8px;background:var(--bg3);color:var(--text);border:1px solid var(--border);font-size:13px;cursor:pointer;">'+(opt.knopf&&!kopiert?esc(opt.knopf):'📋 Nochmal kopieren')+'</button>'
-    +'<button type="button" id="_pamPfadZu" style="padding:8px 16px;border-radius:8px;background:#185FA5;color:#fff;border:none;font-size:13px;font-weight:700;cursor:pointer;">Schließen</button></div>';
+    +'<button type="button" id="_pamPfadZu" style="padding:8px 14px;border-radius:8px;background:var(--bg3);color:var(--text);border:1px solid var(--border);font-size:13px;cursor:pointer;">Schließen</button>'
+    +'<button type="button" id="_pamPfadKop" style="padding:8px 16px;border-radius:8px;background:#185FA5;color:#fff;border:none;font-size:13px;font-weight:700;cursor:pointer;">📋 Kopieren und schließen</button></div>';
   ov.appendChild(bx);document.body.appendChild(ov);
   const feld=bx.querySelector('#_pamPfadFeld');
-  bx.querySelector('#_pamPfadKop').onclick=function(){
+  // Kopiert noch einmal und schließt: So liegt der Pfad auch dann richtig, wenn ein Bildschirmfoto ihn inzwischen verdrängt hat.
+  bx.querySelector('#_pamPfadKop').onclick=async function(){
     try{feld.select();feld.setSelectionRange(0,9999);}catch(e){}
-    try{navigator.clipboard.writeText(feld.value);showToast('✓ Pfad kopiert','success',2500);}catch(e){}
+    try{await navigator.clipboard.writeText(feld.value);}
+    catch(e){showToast('⚠ Kopieren ging nicht – der Pfad ist markiert, bitte Strg+C drücken','warning',7000);return;}
+    showToast('✓ Pfad kopiert','success',2500);ov.remove();
   };
   const kurzKnopf=bx.querySelector('#_pamPfadKurz');
   if(kurzKnopf)kurzKnopf.onclick=function(){_pamPfadKuerzen(pfad,opt,bx,feld,kurzKnopf);};
@@ -54102,13 +54132,14 @@ function _uebDokDrive(fid){
 }
 async function _uebDokPfad(fid){
   if(!fid){showToast('⚠ Zu dieser Datei gibt es keine Drive-Kennung – es gibt keinen Pfad dazu','warning',6000);return;}
+  const kopie=_pamPfadVormerken();
   try{
     showToast('⏳ Pfad wird ermittelt…','info',3000);
     const erg=await _pamDrivePfad(fid);
-    let kopiert=false;
-    try{await navigator.clipboard.writeText(erg.pfad);kopiert=true;}catch(e){console.warn('[UebDokPfad] Zwischenablage:',e);}
+    const kopiert=await kopie.nachreichen(erg.pfad);
     if(typeof _pamPfadFenster==='function')_pamPfadFenster(erg.pfad,kopiert,erg.geteilt,{fileId:fid});
   }catch(e){
+    kopie.abbrechen();
     console.warn('[UebDokPfad]',e);
     showToast('⚠ '+((e&&e.message)||'Pfad nicht ermittelbar'),'error',7000);
   }
@@ -54118,13 +54149,14 @@ async function _pamDokPfad(i){
   if(!a){showToast('Datei nicht gefunden','error',3000);return;}
   const fid=a.fileId||_pamExtractFileId(a.url||'');
   if(!fid){showToast('⚠ Diese Datei liegt nicht in Drive – es gibt keinen Pfad dazu','warning',7000);return;}
+  const kopie=_pamPfadVormerken();
   try{
     showToast('⏳ Pfad wird ermittelt…','info',3000);
     const erg=await _pamDrivePfad(fid);
-    let kopiert=false;
-    try{await navigator.clipboard.writeText(erg.pfad);kopiert=true;}catch(e){console.warn('[DokPfad] Zwischenablage:',e);}
+    const kopiert=await kopie.nachreichen(erg.pfad);
     if(typeof _pamPfadFenster==='function')_pamPfadFenster(erg.pfad,kopiert,erg.geteilt,{fileId:fid,danach:function(neu){_pamNameNachziehen(fid,neu);}});
   }catch(e){
+    kopie.abbrechen();
     console.warn('[DokPfad]',e);
     showToast('⚠ '+((e&&e.message)||'Pfad nicht ermittelbar'),'error',7000);
   }
@@ -55625,7 +55657,7 @@ async function _pamWegNichtErlaubt(nm,fid){
     const erg=await _pamDrivePfad(fid);
     if(!erg||!erg.pfad)throw new Error('kein Pfad');
     const ordner=_pamPfadTeile(erg.pfad).ordner||erg.pfad;
-    _pamPfadFenster(ordner,false,erg.geteilt,{titel:'⚠ Diese Datei darf PAM nicht wegwerfen',hinweis:text,knopf:'📋 Ordner-Pfad kopieren',ohneWord:true});
+    _pamPfadFenster(ordner,false,erg.geteilt,{titel:'⚠ Diese Datei darf PAM nicht wegwerfen',hinweis:text,ohneWord:true});
     return true;
   }catch(e){
     console.warn('[Papierkorb] Pfad:',e);
@@ -55880,8 +55912,8 @@ function _check360Local(imgEl){
    diese Kopie – Änderungen landeten nicht im Auftrag. Am selben Tag gemessen: über den Windows-Pfad (G:) öffnet Word die echte
    Datei, Strg+S speichert zurück, Drive lädt selbst hoch (Fotodoku, GM-Gutachten, fremder Mail-Anhang – alle drei geprüft).
    Jetzt: Zeilen-Klick (schwarze Vorschau), 🪟, ⋯ → „📝 In Word bearbeiten“ und das E-Mail-Fenster zeigen bei Word/Excel das
-   Pfad-Fenster. Kopiert wird erst beim Klick auf „📋 Pfad kopieren“ – ein Bild vom Fenster dazwischen verdrängt den Pfad dann
-   nicht mehr (Befund 11.10.). „⬇ Herunterladen“ bleibt im ⋯-Menü. Nicht in Drive, Link, Notbetrieb: alles wie bisher. */
+   Pfad-Fenster. Seit 15.12.2026 ist der Pfad schon beim Öffnen kopiert; „📋 Kopieren und schließen“ kopiert noch einmal – ein Bild
+   vom Fenster dazwischen schadet dann nicht (Befund 11.10.). „⬇ Herunterladen“ bleibt im ⋯-Menü. Nicht in Drive, Link, Notbetrieb: alles wie bisher. */
 function _pamIstOffice(a){
   const n=String((a&&(a.name||a.filename))||'').toLowerCase(),t=String((a&&(a.type||a.mimeType))||'').toLowerCase();
   if(/\.(docx|docm|doc|dotx|dotm|rtf)$/.test(n)||/wordprocessingml|msword|ms-word/.test(t))return 'word';
@@ -55900,10 +55932,13 @@ async function _pamOfficeBearbeiten(a){
   const prog=_pamIstOffice(a)==='excel'?'Excel':'Word';
   if(typeof gdriveToken==='undefined'||!gdriveToken){showToast('⚠ Google Drive ist nicht verbunden – bitte zuerst oben rechts anmelden, dann noch einmal klicken.','warning',7000);return true;}
   let erg;
+  const kopie=_pamPfadVormerken();
   try{showToast('⏳ Pfad wird ermittelt…','info',3000);erg=await _pamDrivePfad(fid);}
-  catch(e){console.warn('[b1180] Pfad:',e);showToast('⚠ '+((e&&e.message)||'Pfad nicht ermittelbar')+' – eine Kopie gibt es über ⋯ → „⬇ Herunterladen“','error',8000);return true;}
-  _pamPfadFenster(erg.pfad,false,erg.geteilt,{fileId:fid,titel:'📝 In '+prog+' bearbeiten',knopf:'📋 Pfad kopieren',ohneWord:true,
-    hinweis:'Das ist die echte Datei, keine Kopie. Klick auf „📋 Pfad kopieren“, dann im Explorer: Win+E, Strg+L, Strg+V, Enter – '+prog+' öffnet die Datei. Mit Strg+S speichern, Drive lädt sie von selbst wieder hoch.',
+  catch(e){kopie.abbrechen();console.warn('[b1180] Pfad:',e);showToast('⚠ '+((e&&e.message)||'Pfad nicht ermittelbar')+' – eine Kopie gibt es über ⋯ → „⬇ Herunterladen“','error',8000);return true;}
+  const kopiert=await kopie.nachreichen(erg.pfad),weg='im Explorer: Win+E, Strg+L, Strg+V, Enter – '+prog+' öffnet die Datei. Mit Strg+S speichern, Drive lädt sie von selbst wieder hoch.';
+  _pamPfadFenster(erg.pfad,kopiert,erg.geteilt,{fileId:fid,titel:'📝 In '+prog+' bearbeiten',ohneWord:true,
+    nachKopie:'Das ist die echte Datei, keine Kopie. Der Pfad liegt in der Zwischenablage. Jetzt '+weg,
+    hinweis:'Das ist die echte Datei, keine Kopie. Klick auf „📋 Kopieren und schließen“, dann '+weg,
     danach:function(neu){if(typeof _pamNameNachziehen==='function')_pamNameNachziehen(fid,neu);}});
   return true;
 }
@@ -74494,14 +74529,15 @@ async function _aoMailordnerPfad(){
   let fid='';
   if(!ordnerId){const g=_aoDateienMail(t),e=[].concat(g.mails,g.docs,g.lese,g.fotos).filter(function(x){return x.fileId;})[0];fid=e?e.fileId:'';}
   if(!ordnerId&&!fid){showToast('⚠ Zu dieser Karte liegt noch keine Datei in Drive – also auch kein Ordner','warning',5000);return;}
+  const kopie=_pamPfadVormerken();
   try{
     showToast('⏳ Pfad wird ermittelt…','info',3000);
     const erg=await _pamDrivePfad(ordnerId||fid);
     const pfad=ordnerId?erg.pfad:String(erg.pfad).replace(/\\[^\\]*$/,'');
-    let kopiert=false;
-    try{await navigator.clipboard.writeText(pfad);kopiert=true;}catch(e){console.warn('[b1238] Zwischenablage:',e);}
+    const kopiert=await kopie.nachreichen(pfad);
     if(typeof _pamPfadFenster==='function')_pamPfadFenster(pfad,kopiert,erg.geteilt,{titel:'📁 Mail-Ordner am Rechner',ohneWord:true});
   }catch(e){
+    kopie.abbrechen();
     console.warn('[b1238] Pfad:',e);
     showToast('⚠ '+((e&&e.message)||'Pfad nicht ermittelbar'),'error',7000);
   }
@@ -81058,7 +81094,7 @@ async function _besWordPfadZeigen(fid,name){
     let kopiert=false;
     try{await navigator.clipboard.writeText(voll);kopiert=true;}catch(e){console.warn('[Word] Zwischenablage:',e);}
     /* b1105: nach dem langen Erstellen lässt der Browser das selbsttätige Kopieren meist nicht mehr zu – das ist kein Fehler, also auch keine Fehlermeldung */
-    if(typeof _pamPfadFenster==='function')_pamPfadFenster(voll,kopiert,erg.geteilt,{titel:'📝 Word-Dokument erstellt',hinweis:'Es liegt im Dokumente-Ordner der Karte. Pfad kopieren, dann in Word: Datei → Öffnen → einfügen.',knopf:'📋 Pfad kopieren'});
+    if(typeof _pamPfadFenster==='function')_pamPfadFenster(voll,kopiert,erg.geteilt,{titel:'📝 Word-Dokument erstellt',hinweis:'Es liegt im Dokumente-Ordner der Karte. Pfad kopieren, dann in Word: Datei → Öffnen → einfügen.'});
     else if(kopiert)toast('✓ Pfad kopiert – in Word unter Datei → Öffnen einfügen','success',6000);
     return true;
   }catch(e){console.warn('[Word] Pfad:',e);return false;}
@@ -83197,20 +83233,20 @@ async function _fdkWaermePfad(){
   const bilderId=_extractFolderIdFromUrl(String((document.getElementById('tGD')||{}).value||(t&&t.gdrive)||'').trim());
   if(!bilderId){showToast('⚠ Am Auftrag ist kein Bilder-Ordner eingetragen – bitte unter „Ordner & Links“ nachtragen.','warning',7000);return;}
   const knopf=document.getElementById('fdkWaerme');if(knopf)knopf.disabled=true;
+  const kopie=_pamPfadVormerken();
   try{
     showToast('⏳ Wärmebild-Seiten werden gesucht…','info',4000);
     const d=await _fdkWaermeSeitenSuchen(bilderId);
     if(!d){showToast('Im Bilder-Ordner des Auftrags liegt noch keine Datei „Waermebild-Seiten_….docx“. Gerade erst geschrieben? Google braucht dafür ein bis zwei Minuten.','warning',9000);return;}
     const erg=await _pamDrivePfad(d.ordnerId);
     const voll=erg.pfad+String.fromCharCode(92)+d.name;
-    let kopiert=false;
-    try{await navigator.clipboard.writeText(voll);kopiert=true;}catch(err){console.warn('[FDK] Zwischenablage:',err);}
+    const kopiert=await kopie.nachreichen(voll);
     const weg='In Word: Einfügen → Objekt (kleiner Pfeil) → Text aus Datei, dort mit Strg+V einfügen.',neueste=d.anzahl>1?' Das ist die neueste von '+d.anzahl+' Dateien.':'';
-    _pamPfadFenster(voll,kopiert,erg.geteilt,{titel:'🌡 Wärmebild-Seiten',nachKopie:'Der Pfad liegt in der Zwischenablage. '+weg+neueste,hinweis:'Pfad kopieren. '+weg+neueste,knopf:'📋 Pfad kopieren',ohneWord:true,einfuegen:true});
+    _pamPfadFenster(voll,kopiert,erg.geteilt,{titel:'🌡 Wärmebild-Seiten',nachKopie:'Der Pfad liegt in der Zwischenablage. '+weg+neueste,hinweis:'Pfad kopieren. '+weg+neueste,ohneWord:true,einfuegen:true});
   }catch(err){
     console.warn('[FDK] Wärmebild-Seiten:',err);
     showToast('⚠ '+((err&&err.message)||'Pfad nicht ermittelbar')+' – bitte im Explorer nachsehen.','error',8000);
-  }finally{if(knopf)knopf.disabled=false;}
+  }finally{kopie.abbrechen();if(knopf)knopf.disabled=false;}
 }
 async function _fdkPfadKopieren(){
   const S=_fdkState;
@@ -83219,16 +83255,17 @@ async function _fdkPfadKopieren(){
     showToast('⚠ Die Datei liegt nicht in Drive – bitte „💾 Herunterladen" nehmen','warning',7000);return;
   }
   let erg;
+  const kopie=_pamPfadVormerken();
   try{
     showToast('⏳ Pfad wird ermittelt…','info',3000);
     erg=await _pamDrivePfad(e.ordnerId);
   }catch(err){
+    kopie.abbrechen();
     console.warn('[FDK] Pfad:',err);
     showToast('⚠ '+((err&&err.message)||'Pfad nicht ermittelbar')+' – bitte „💾 Herunterladen" nehmen','error',8000);return;
   }
   const voll=erg.pfad+String.fromCharCode(92)+e.fname;
-  let kopiert=false;
-  try{await navigator.clipboard.writeText(voll);kopiert=true;}catch(err){console.warn('[FDK] Zwischenablage:',err);}
+  const kopiert=await kopie.nachreichen(voll);
   if(typeof _pamPfadFenster==='function')_pamPfadFenster(voll,kopiert,erg.geteilt);
   else if(kopiert)showToast('✓ Pfad kopiert – in Word unter Datei → Öffnen einfügen','success',6000);
 }
