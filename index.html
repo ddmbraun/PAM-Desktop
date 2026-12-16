@@ -9169,7 +9169,7 @@ body.pam-popup-mode #taskModalBox{position:fixed!important;inset:0!important;max
             ondrop="event.preventDefault();event.stopPropagation();document.getElementById('fotosDropBody').classList.remove('foto-drag-over');if(window._btbDragIdx==null){_handleFotoDrop(event.dataTransfer);}else{window._btbDragIdx=null;}">
             <div class="foto-drop-overlay">
               <div class="foto-drop-overlay-icon">📷</div>
-              <div class="foto-drop-overlay-text">Fotos hier ablegen → direkt in Drive hochladen</div>
+              <div class="foto-drop-overlay-text">Fotos und Videos hier ablegen → direkt in Drive hochladen</div>
             </div>
             <div id="fotoListDesktop" style="min-height:60px;"></div>
             <!-- b572 (Punkt 4): Knopfleiste verkleinert wie in der Dokumente-Sektion -->
@@ -10772,7 +10772,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-15 · #1380'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-15-b1380) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-16 · #1381'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-16-b1381) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -60835,18 +60835,25 @@ function _openAttachThumbnailGrid(){
 // ── Foto Drag & Drop Handler ─────────────────────────────────────────────────
 async function _handleFotoDrop(dt){
   let alle=[...dt.files];
+  let _zipWeg=[];
   // b1030: ZIP mit Fotos → auf Wunsch auspacken; Videos + andere Dateien gehen durch die Dokumente-Tür
   if(typeof _pamZipVorab==='function'&&alle.some(_pamIstZip)){
     const z=await _pamZipVorab(alle);
     if(z.andere.length&&typeof handleFileAttach==='function')await handleFileAttach({target:{files:z.andere,value:''},preventDefault:()=>{}});
     alle=z.rest.filter(f=>!_pamIstZip(f)).concat(z.bilder);
+    if(!z.abgelehnt)_zipWeg=z.rest.filter(_pamIstZip);
     if(!alle.length){
       if(!z.abgelehnt&&!z.andere.length)showToast('⚠ In der ZIP sind keine Fotos – ZIP-Dateien ohne Fotos bitte bei Dokumente ablegen','error',5000);
       return;
     }
   }
-  const files=alle.filter(f=>f.type.startsWith('image/')||IMAGE_EXTS.test(f.name));
-  if(!files.length){showToast('⚠ Nur Bilddateien hier ablegen','error',3000);return;}
+  // Videos gehören zu „Fotos/Videos“ und gehen denselben Weg wie die Bilder. Was hier nicht hingehört,
+  // wird mit Namen gemeldet – nie still weglassen.
+  const _passt=f=>f.type.startsWith('image/')||IMAGE_EXTS.test(f.name)||(typeof _fileIsVideo==='function'&&_fileIsVideo(f));
+  const files=alle.filter(_passt);
+  const _weg=alle.filter(f=>!_passt(f)).concat(_zipWeg);
+  if(_weg.length)showToast('⚠ Nicht hochgeladen: '+_weg.slice(0,3).map(f=>'„'+f.name+'“').join(', ')+(_weg.length>3?' und '+(_weg.length-3)+' weitere':'')+' – hier nur Fotos und Videos, anderes bitte bei Dokumente ablegen','error',9000);
+  if(!files.length){if(!_weg.length)showToast('⚠ Hier bitte Fotos oder Videos ablegen','error',3000);return;}
   // b887: Notbetrieb – Datei über den Helfer auf diesen PC, Google lädt später selbst hoch
   if(typeof PAM_NOTBETRIEB!=='undefined'&&PAM_NOTBETRIEB){await _nbFotoDateienAblegen(files);return;}
   if(!gdriveToken){showToast('⚠ Bitte zuerst mit Google Drive verbinden','error');return;}
@@ -60858,6 +60865,10 @@ async function _handleFotoDrop(dt){
     setTimeout(()=>{const el=document.getElementById('tGD');if(el){el.focus();el.style.outline='2px solid var(--accent)';}},300);
     return;
   }
+  // Ein Video lädt lange. Wird die Karte dabei geschlossen oder gewechselt, gehört der Eintrag trotzdem an DIESE Karte.
+  const _karteId=document.getElementById('taskId')?.value||'';
+  const _nochOffen=()=>!_karteId||(document.getElementById('taskId')?.value||'')===_karteId;
+  let _fremdNeu=0;
   // einmal je Stapel fragen, in welchen Unterordner – nur wenn es etwas zu wählen gibt (_fuoBrauchtFrage)
   let _fuoZiel={folderId:folderId,ordner:''};
   if(typeof _fuoZielWaehlen==='function'){
@@ -60865,33 +60876,68 @@ async function _handleFotoDrop(dt){
     if(!_fuoZ)return;
     _fuoZiel=_fuoZ;
   }
-  showToast('📷 '+files.length+' Bild(er) werden hochgeladen…','info',3000);
+  const _mitVideo=typeof _fileIsVideo==='function'&&files.some(_fileIsVideo);
+  showToast('📷 '+files.length+(files.length===1?' Datei wird':' Dateien werden')+' hochgeladen…'+(_mitVideo?' Videos brauchen länger – PAM bitte offen lassen, bis „✓ hochgeladen“ kommt':''),'info',_mitVideo?9000:3000);
   if(!taskFotos)taskFotos=[];
   for(const file of files){
     try{
       const body=new FormData();
       body.append('metadata',new Blob([JSON.stringify({name:file.name,parents:[_fuoZiel.folderId]})],{type:'application/json'}));
       body.append('file',file,file.name);
-      const r=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType',
-        {method:'POST',headers:{Authorization:'Bearer '+gdriveToken},body});
-      if(!r.ok){showToast('Fehler beim Hochladen von '+file.name+' ('+r.status+')','error');continue;}
+      let r;
+      if(typeof _fileIsVideo==='function'&&_fileIsVideo(file)){
+        // Videos sind groß: erst eine Upload-Adresse holen, dann die Datei selbst schicken. Der Browser liest sie dabei
+        // stückweise von der Platte, sie muss nicht in den Arbeitsspeicher passen.
+        const _art=file.type||'application/octet-stream';
+        r=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType',
+          {method:'POST',headers:{Authorization:'Bearer '+gdriveToken,'Content-Type':'application/json; charset=UTF-8','X-Upload-Content-Type':_art,'X-Upload-Content-Length':String(file.size)},
+           body:JSON.stringify({name:file.name,parents:[_fuoZiel.folderId]})});
+        if(r.ok){
+          const _adresse=r.headers.get('Location');
+          if(!_adresse)throw new Error('keine Upload-Adresse erhalten');
+          r=await fetch(_adresse,{method:'PUT',headers:{'Content-Type':_art},body:file});
+        }
+      }else{
+        r=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType',
+          {method:'POST',headers:{Authorization:'Bearer '+gdriveToken},body});
+      }
+      if(!r.ok){showToast('⚠ „'+file.name+'“ wurde NICHT hochgeladen (Fehler '+r.status+')','error',10000);continue;}
       const meta=await r.json().catch(()=>null);
       if(meta&&meta.id){
         const blobUrl=URL.createObjectURL(file);
         _desktopFotoBlobCache.set(meta.id,blobUrl);
         const thumbUrl=await _genLocalThumb(file);
-        taskFotos.push({driveId:meta.id,name:meta.name||file.name,mimeType:meta.mimeType||file.type,caption:'',thumbnailLink:thumbUrl,ts:await _fotoTsFromFile(file)});
-        if(_fuoZiel.ordner)taskFotos[taskFotos.length-1].ordner=_fuoZiel.ordner;
-        showToast('✓ '+file.name+' hochgeladen','success');
+        const _eintrag={driveId:meta.id,name:meta.name||file.name,mimeType:meta.mimeType||file.type,caption:'',thumbnailLink:thumbUrl,ts:await _fotoTsFromFile(file)};
+        if(_fuoZiel.ordner)_eintrag.ordner=_fuoZiel.ordner;
+        if(_nochOffen()){
+          if(!taskFotos)taskFotos=[];
+          taskFotos.push(_eintrag);
+          scheduleTaskFieldSave(); // nach jeder Datei, damit beim Schließen der Karte nichts fehlt
+          showToast('✓ '+file.name+' hochgeladen','success');
+        }else{
+          const _karte=findTaskById(_karteId);
+          if(_karte){
+            if(!_karte.fotos)_karte.fotos=[];
+            _karte.fotos.push(_eintrag);_fremdNeu++;
+            showToast('✓ '+file.name+' hochgeladen – an „'+(_karte.title||'Karte')+'“','success',6000);
+          }else showToast('⚠ „'+file.name+'“ liegt im Foto-Ordner, aber die Karte dazu wurde nicht gefunden – dort bitte „Ordner abgleichen“','error',12000);
+        }
       }else{
         // b602: Vorher passierte hier gar nichts – die Datei lag in Drive, stand aber in
         // keinem Task, und es gab keinerlei Meldung. Aus Sicht des Nutzers stiller Verlust.
         showToast('⚠ „'+file.name+'" wurde hochgeladen, aber Drive hat keine Kennung zurückgegeben – es ist NICHT im Auftrag. Bitte erneut versuchen.','error',8000);
       }
-    }catch(err){showToast('Fehler: '+err.message,'error');}
+    }catch(err){showToast('⚠ „'+file.name+'“ wurde NICHT hochgeladen ('+err.message+')','error',10000);}
   }
-  renderFotoListDesktop();
-  scheduleTaskFieldSave();
+  if(_fremdNeu){
+    await autoSave();
+    try{pushToSync();}catch(e){console.warn('[Foto-Ablage]',e);}
+    if(typeof render==='function')render();
+  }
+  if(_nochOffen()){
+    renderFotoListDesktop();
+    scheduleTaskFieldSave();
+  }
 }
 
 // Download via Drive API → Datei in Downloads speichern → dort doppelklicken für Outlook
