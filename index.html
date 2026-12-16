@@ -10772,7 +10772,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-16 · #1384'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-16-b1384) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-16 · #1385'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-16-b1385) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -64198,6 +64198,14 @@ function _applyStammblattPrefill(){
       agname:   sp.get('agname')   ||'',
       agtel:    sp.get('agtel')    ||'',
       agemail:  sp.get('agemail')  ||'',
+      // Zweite Nummern (Handy) und Eigentümer. hvtel2 = Handy des Kundenstamms, gilt nur bei Privatkunden als Nummer des Kunden.
+      miet_tel2:sp.get('miet_tel2')||'',
+      agtel2:   sp.get('agtel2')   ||'',
+      hvtel2:   sp.get('hvtel2')   ||'',
+      eig:      sp.get('eig')      ||'',
+      eig_tel:  sp.get('eig_tel')  ||'',
+      eig_tel2: sp.get('eig_tel2') ||'',
+      eig_email:sp.get('eig_email')||'',
       titel:    sp.get('titel')    ||'',
       kurzform: sp.get('kurzform') ||'',
       // b771: Rechnungsanschrift, mehrzeilig (%0D%0A). Die VBS ermittelt sie seit b759
@@ -67386,7 +67394,7 @@ function _openVbsNewTask(data){
   // wörtlich als "(noch offen)" mit – daraus entstanden Kontakte namens "(noch offen)"
   // (Mieter/HV-Ansprechpartner) und vorbefüllte Felder mit Platzhaltertext.
   const _nv=function(v){v=(v||'').trim();return v.toLowerCase()==='(noch offen)'?'':v;};
-  ['hv','ks','str','ort','mieter','miet_tel','miet_email','datum','repnr','kdnr','schaden','bauobj','kuerzel','agname','agtel','agemail','titel','kurzform','ra'].forEach(function(k){data[k]=_nv(data[k]);});
+  ['hv','ks','str','ort','mieter','miet_tel','miet_email','datum','repnr','kdnr','schaden','bauobj','kuerzel','agname','agtel','agemail','miet_tel2','agtel2','hvtel2','eig','eig_tel','eig_tel2','eig_email','titel','kurzform','ra'].forEach(function(k){data[k]=_nv(data[k]);});
   openNewTaskModal();
   setTimeout(function(){
     // Titel: fertig aus VBS übernehmen – ist er leer (alles "(noch offen)"), trägt der
@@ -67425,20 +67433,48 @@ function _openVbsNewTask(data){
     // sonst wie bisher „hausverwaltung“.
     const _b1241AgName=data.agname||hvClean2;
     const _b1241Privat=/^02_Privat/i.test(data.nasGrand||'')||/\\02_Privat[^\\]*\\/i.test(data.nas||'');
-    const _b1241AgDa=!!(_b1241AgName&&(data.agname||data.agtel||data.agemail));
     const _b1241Ziffern=function(v){return String(v||'').replace(/\D/g,'');};
+    // Telefon und Handy je Person ordnen: fehlt die erste Nummer, rückt die zweite nach; zweimal dieselbe steht nur einmal da.
+    // Bei Privatkunden steht das Handy im Kundenstamm. Bei Verwaltungen ist das die Zentrale oder ein Notdienst – bleibt dort weg.
+    if(_b1241Privat&&!data.agtel2)data.agtel2=data.hvtel2;
+    [['miet_tel','miet_tel2'],['agtel','agtel2'],['eig_tel','eig_tel2']].forEach(function(p){
+      if(!data[p[0]]){data[p[0]]=data[p[1]];data[p[1]]='';}
+      else if(data[p[1]]&&_b1241Ziffern(data[p[1]])===_b1241Ziffern(data[p[0]]))data[p[1]]='';
+    });
+    const _b1241AgDa=!!(_b1241AgName&&(data.agname||data.agtel||data.agemail));
+    // Stehen alle Nummern (mindestens eine mit Ziffern) schon in der anderen Liste?
+    const _vbsNrAlleDa=function(nummern,liste){
+      const a=nummern.filter(Boolean).map(_b1241Ziffern),b=liste.map(_b1241Ziffern);
+      return a.length>0&&a.every(function(z){return z!==''&&b.indexOf(z)>=0;});
+    };
     // Ein Mieter ohne Namen und Mail mit DERSELBEN Nummer wie der Auftraggeber ist dieselbe Person
     // („wie Auftraggeber“ in MF dach kopiert die Nummer in die Baustelle) – nicht doppelt anlegen.
-    const _b1241MieterDoppelt=_b1241AgDa&&!data.mieter&&!data.miet_email&&_b1241Ziffern(data.miet_tel)!==''&&_b1241Ziffern(data.miet_tel)===_b1241Ziffern(data.agtel);
+    const _b1241MieterDoppelt=_b1241AgDa&&!data.mieter&&!data.miet_email&&_vbsNrAlleDa([data.miet_tel,data.miet_tel2],[data.agtel,data.agtel2]);
     if((data.mieter||data.miet_tel||data.miet_email)&&!_b1241MieterDoppelt&&typeof addKontaktPTP==='function'){
-      try{addKontaktPTP('mieter',data.mieter||'',data.miet_tel||'',data.miet_email||'');}catch(e){console.warn('[VBS] Kontakt Mieter:',e);}
+      try{addKontaktPTP('mieter',data.mieter||'',data.miet_tel||'',data.miet_email||'',false,data.miet_tel2||'');}catch(e){console.warn('[VBS] Kontakt Mieter:',e);}
     }
     // Ansprechpartner – HV-Kontakt (Name, Tel, E-Mail aus ASCII) · b1241: auch ohne Namen, Rolle nach Ablageort
     // Sind Verwaltung UND Person bekannt, steht die Verwaltung im Namen und die Person im Feld „Ansprechpartner“ – so wie der
     // Kasten sonst überall gefüllt wird (Name = Firma). Privatkunden und alle Fälle mit nur einer der beiden Angaben bleiben wie bisher.
     const _vbsAnspGetrennt=!_b1241Privat&&!!data.agname&&!!hvClean2&&data.agname.toLowerCase()!==hvClean2.toLowerCase();
     if(_b1241AgDa&&typeof addKontaktPTP==='function'){
-      try{addKontaktPTP(_b1241Privat?'privatkunde':'hausverwaltung',_vbsAnspGetrennt?hvClean2:_b1241AgName,data.agtel||'',data.agemail||'',false,'',{},false,'',_vbsAnspGetrennt?data.agname:'');}catch(e){console.warn('[VBS] Kontakt HV:',e);}
+      try{addKontaktPTP(_b1241Privat?'privatkunde':'hausverwaltung',_vbsAnspGetrennt?hvClean2:_b1241AgName,data.agtel||'',data.agemail||'',false,data.agtel2||'',{},false,'',_vbsAnspGetrennt?data.agname:'');}catch(e){console.warn('[VBS] Kontakt HV:',e);}
+    }
+    // Ansprechpartner – Eigentümer / WEG als eigener Kontakt. Nicht noch einmal, wenn es dieselbe Person ist: gleicher Name oder
+    // ohne Namen, und Nummern und Mail stehen schon beim Mieter oder beim Auftraggeber. Bringt er etwas Neues mit, bleibt er.
+    const _vbsKlein=function(v){return String(v||'').toLowerCase().replace(/\s+/g,' ').trim();};
+    const _vbsEigDoppelt=[
+      _b1241MieterDoppelt?null:{namen:[data.mieter],nr:[data.miet_tel,data.miet_tel2],mail:data.miet_email},
+      _b1241AgDa?{namen:[data.agname,hvClean2],nr:[data.agtel,data.agtel2],mail:data.agemail}:null
+    ].some(function(k){
+      if(!k)return false;
+      const hatNr=!!(data.eig_tel||data.eig_tel2);
+      if(hatNr&&!_vbsNrAlleDa([data.eig_tel,data.eig_tel2],k.nr))return false;
+      if(data.eig_email&&_vbsKlein(data.eig_email)!==_vbsKlein(k.mail))return false;
+      return data.eig?k.namen.some(function(n){return !!n&&_vbsKlein(n)===_vbsKlein(data.eig);}):true;
+    });
+    if((data.eig||data.eig_tel||data.eig_email)&&!_vbsEigDoppelt&&typeof addKontaktPTP==='function'){
+      try{addKontaktPTP('eigentuemer',data.eig||'',data.eig_tel||'',data.eig_email||'',false,data.eig_tel2||'');}catch(e){console.warn('[VBS] Kontakt Eigentümer:',e);}
     }
     // Drive-Felder leeren (werden durch Suche gefüllt)
     ['tGD','tGDOrdner','tEmailOrdner','tDokOrdner'].forEach(id=>{const el=document.getElementById(id);if(el)el.value='';});
