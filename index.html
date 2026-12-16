@@ -10772,7 +10772,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-16 · #1383'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-16-b1383) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-16 · #1384'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-16-b1384) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -12641,7 +12641,19 @@ async function _pamReDateiGewaehlt(e){
   if(!Array.isArray(taskAttachments))taskAttachments=[];
   const liste=taskAttachments;
   const vorher=liste.slice();
+  e.alsRechnung=true; // neue Dateien bekommen die Markierung gleich beim Eintragen, auch wenn die Karte inzwischen gewechselt wurde
   const erg=await handleFileAttach(e);
+  if(erg&&erg.ziel&&!erg.ziel.offen()){
+    // Karte inzwischen geschlossen oder gewechselt: vorhandene Dateien an der gemerkten Karte markieren. ⛔ Keine Frage an der Karte, die jetzt offen ist.
+    const k=erg.ziel.karte(),dort=(k&&k.attachments)||[];
+    const alt=erg.schonDa.map(a=>dort.find(x=>x&&(x===a||(a.fileId?x.fileId===a.fileId:x.name===a.name)))).filter(a=>a&&!a.re);
+    if(alt.length){
+      alt.forEach(a=>{a.re=true;});
+      await erg.ziel.speichern();
+      showToast('🧾 '+(alt.length===1?'Die vorhandene Datei ist':alt.length+' vorhandene Dateien sind')+' jetzt als Rechnung markiert – an „'+(k.title||'Karte')+'“','success',6000);
+    }
+    return;
+  }
   let neu=0;
   liste.forEach(function(a){if(a&&vorher.indexOf(a)<0){a.re=true;neu++;}});
   // Lag die Datei schon an der Karte und wurde deshalb nicht noch einmal abgelegt, wird die vorhandene markiert.
@@ -15387,6 +15399,7 @@ function saveTaskData(){
     }
   } else {
     document.getElementById('taskId').value=data.id; // ID setzen damit Folge-Saves updaten
+    if(typeof _pamNeuKarte!=='undefined'&&_pamNeuKarte)_pamNeuKarte.id=data.id; // laufende Uploads finden die Karte (siehe _pamAblageZiel)
     boards[currentBoard].push(data);
     // b713: neuer Task, Projektordner beim allerersten Speichern schon gesetzt (Ordner
     // entsteht beim Anlegen, gespeichert wird laut B1-Befund erst beim Schließen) →
@@ -28827,12 +28840,15 @@ function _mfRepAusKarte(task){
   const d={mieter:'',tel:'',tel2:'',mobil:'',email:'',lage:'',strasse:'',plz:'',ort:'',schaden:'',bv:'',objekt:'',hv:'',absender:'',absAdr:'',quelle:'',plzWoher:'',name:''};
   const istAuftrag=!!(t.adresse||t.hausverwaltung||t.schadensbild||t.rechnungsanschrift);
   const kont=Array.isArray(t.kontakte)?t.kontakte:[];
-  const abKont=(Array.isArray(ab.kontakte)?ab.kontakte:[]).filter(function(k){return k&&k.name;});
+  const abAlle=(typeof _abKontakteGelten==='function')?_abKontakteGelten(t):ab.kontakte; // mit den Berichtigungen von Hand
+  const abKont=(Array.isArray(abAlle)?abAlle:[]).filter(function(k){return k&&k.name;});
+  // Sonst der erste Name. Wurde eine Rolle von Hand gewählt, gilt sie: „Mieter“ geht vor, eine Verwaltung landet nicht im Mieterfeld.
+  const abMieter=abKont.find(function(k){return k.krolle==='mieter';})||abKont.find(function(k){return k.krolle==null||/^(?:eigentuemer|privatkunde)$/.test(k.krolle);})||null;
   const betreff=String(ab.betreff||t.msEmailSubject||'').replace(/\s+/g,' ').trim();
   const mailText=((Array.isArray(ab.schritte)?ab.schritte:[]).map(function(s){return s&&s.text;}).filter(Boolean)[0])||ab.meldung||'';
   const mK=kont.find(function(k){return k&&/^mieter$/i.test(String(k.rolle||''));})||null;
   if(mK){d.mieter=mK.name||'';d.tel=mK.tel||'';d.tel2=mK.tel2||'';d.email=mK.email||'';}
-  else if(abKont[0]){d.mieter=abKont[0].name||'';d.tel=abKont[0].nr||'';}
+  else if(abMieter){d.mieter=abMieter.name||'';d.tel=abMieter.nr||'';}
   // b1234: zuerst „Auf einen Blick“, dann der Name aus der Absenderzeile, erst zuletzt das Namensfeld (das war bei Umlauten abgeschnitten)
   d.absender=String(ab.absender||((typeof _emNameAusAbsender==='function'&&/<[^>]*>/.test(String(t.emailSender||'')))?_emNameAusAbsender(t.emailSender):'')||t.emailSenderName||'').trim();
   d.absRolle=String(ab.rolle||'').trim(); // b1234: für den Warnhinweis im Prüf-Fenster
@@ -31789,6 +31805,64 @@ function _genLocalThumb(file){
   });
 }
 
+// Ein Upload dauert, bei großen Videos Minuten. Wird die Karte dabei geschlossen oder gewechselt, gehört die Datei trotzdem an die Karte,
+// für die sie gewählt wurde. Deshalb merkt sich PAM beim Start die Karte und ihre Ordner. ⛔ Immer VOR dem ersten await aufrufen.
+// Eine neue, noch nie gespeicherte Karte hat keine Nummer. Für sie gibt es _pamNeuKarte: openNewTaskModal legt den Merker an,
+// saveTaskData schreibt beim ersten Speichern die Nummer hinein, closeModal nimmt ihn weg.
+var _pamNeuKarte=null;
+function _pamAblageZiel(){
+  const jetzt=()=>(document.getElementById('taskId')||{}).value||'';
+  const ordner=f=>_ezFolderId(String((document.getElementById(f)||{}).value||'').trim());
+  const start=jetzt(),neu=start?null:_pamNeuKarte;
+  const id=()=>start||(neu&&neu.id)||'';
+  let offen=false,zuletzt=0;                                   // steht noch ein Speichern aus? wann war das letzte?
+  const z={
+    id:id,foto:_getDriveFotoFolderId(),dok:ordner('tDokOrdner'),wurzel:ordner('tGDOrdner'),
+    offen:()=>{const j=jetzt();return j?j===id():(!id()&&_pamNeuKarte===neu);},
+    karte:()=>{
+      const i=id();if(!i)return null;
+      return findTaskById(i)||((typeof archivedTasks!=='undefined'&&Array.isArray(archivedTasks))?archivedTasks.find(x=>x&&x.id===i):null)||null;
+    },
+    speichern:async()=>{
+      offen=false;zuletzt=Date.now();
+      try{await autoSave();pushToSync();render();}catch(e){console.warn('[Ablage]',e);}
+    },
+    // Am Ende jedes Stapels: was noch nicht gespeichert ist, jetzt speichern.
+    fertig:async()=>{if(offen)await z.speichern();},
+    // Die Karte ist nicht mehr offen: direkt an ihr eintragen. feld: 'fotos' oder 'attachments'.
+    nachtragen:async(feld,eintrag,name)=>{
+      const k=z.karte();
+      if(!k){
+        const wo=eintrag.data?'wurde NICHT abgelegt':'liegt im '+(feld==='fotos'?'Foto-Ordner':'Dokumente-Ordner')+', steht aber an keiner Karte';
+        showToast('⚠ „'+name+'“ '+wo+' – '+(id()?'die Karte dazu wurde nicht gefunden':'die neue Karte wurde nicht gespeichert'),'error',12000);
+        return;
+      }
+      if(!Array.isArray(k[feld]))k[feld]=[];
+      k[feld].push(eintrag);
+      // Steht dieselbe Karte im E-Mail-Fenster, schriebe dessen Arbeitskopie sonst ihren alten Stand darüber.
+      if(typeof _emCurrentTask!=='undefined'&&_emCurrentTask&&_emCurrentTask!==k&&_emCurrentTask.id===k.id&&_emCurrentTask[feld]!==k[feld])
+        _emCurrentTask[feld]=(_emCurrentTask[feld]||[]).concat(eintrag);
+      offen=true;
+      if(typeof _savePending!=='undefined')_savePending=true;   // bis dahin warnt PAM beim Schließen, und der Abgleich lädt nichts darüber
+      showToast('✓ '+name+(eintrag.data?' abgelegt':' hochgeladen')+' – an „'+(k.title||'Karte')+'“','success',6000);
+      if(Date.now()-zuletzt>20000)await z.speichern();          // bei vielen Dateien nicht nach jeder einzelnen
+    }
+  };
+  return z;
+}
+// Videos sind groß: erst eine Upload-Adresse holen, dann die Datei selbst schicken. Der Browser liest sie dabei stückweise von der
+// Platte, sie muss nicht in den Arbeitsspeicher passen. Rückgabe wie bei fetch: die letzte Antwort von Drive.
+async function _pamVideoHochladen(file,name,folderId){
+  const art=file.type||'application/octet-stream';
+  const r=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType',
+    {method:'POST',headers:{Authorization:'Bearer '+gdriveToken,'Content-Type':'application/json; charset=UTF-8','X-Upload-Content-Type':art,'X-Upload-Content-Length':String(file.size)},
+     body:JSON.stringify({name:name,parents:[folderId]})});
+  if(!r.ok)return r;
+  const adresse=r.headers.get('Location');
+  if(!adresse)throw new Error('keine Upload-Adresse erhalten');
+  return fetch(adresse,{method:'PUT',headers:{'Content-Type':art},body:file});
+}
+
 async function handleFotoUploadToDrive(e){
   const files=[...e.target.files];
   e.target.value='';
@@ -31799,7 +31873,8 @@ async function handleFotoUploadToDrive(e){
     return;
   }
   if(!gdriveToken){showToast('Bitte zuerst mit Google Drive verbinden','error');return;}
-  const folderId=_getDriveFotoFolderId();
+  const _ziel=(typeof _pamAblageZiel==='function')?_pamAblageZiel():null;   // typeof: Prüfsuiten führen Teile aus
+  const folderId=_ziel?_ziel.foto:_getDriveFotoFolderId();
   if(!folderId){showToast('Kein Drive-Ordner verknüpft','error');return;}
   // einmal je Stapel fragen, in welchen Unterordner – nur wenn es etwas zu wählen gibt (_fuoBrauchtFrage)
   let _fuoZiel={folderId:folderId,ordner:''};
@@ -31810,41 +31885,52 @@ async function handleFotoUploadToDrive(e){
     if(!_fuoZ)return;
     _fuoZiel=_fuoZ;
   }
-  if(!taskFotos)taskFotos=[];
   for(const file of files){
     const _isImg=file.type.startsWith('image/');
     const _isVid=_fileIsVideo(file);
     if(!_isImg&&!_isVid){showToast(file.name+' ist kein Bild/Video – übersprungen','error');continue;}
-    showToast('⬆ '+file.name+' wird hochgeladen…','info');
+    showToast('⬆ '+file.name+' wird hochgeladen…'+(_isVid?' Videos brauchen länger – PAM bitte offen lassen, bis „✓ hochgeladen“ kommt':''),'info',_isVid?9000:3000);
     try{
       // b944: Der Fotoordner liegt oft tief – hier wird am haeufigsten gekuerzt.
       // b945: istBild=true – bei zehn Fotos will niemand zehnmal gefragt werden.
       let _b944=(typeof _pamNamePassend==='function')?await _pamNamePassend(_fuoZiel.folderId,file.name):{name:file.name,gekuerzt:false,passt:true,unbekannt:true};
       if(typeof _pamNameFragen==='function')_b944=_pamNameFragen(_b944,file.name,true);
       if((_b944.gekuerzt||!_b944.passt)&&typeof _pamNameGekuerztMelden==='function')_pamNameGekuerztMelden(_b944,file.name);
-      const body=new FormData();
-      body.append('metadata',new Blob([JSON.stringify({name:_b944.name,parents:[_fuoZiel.folderId]})],{type:'application/json'}));
-      body.append('file',file,_b944.name);
-      const r=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType',
-        {method:'POST',headers:{Authorization:'Bearer '+gdriveToken},body});
-      if(!r.ok){showToast('Fehler beim Hochladen ('+r.status+')','error');continue;}
+      let r;
+      if(_isVid)r=await _pamVideoHochladen(file,_b944.name,_fuoZiel.folderId);
+      else{
+        const body=new FormData();
+        body.append('metadata',new Blob([JSON.stringify({name:_b944.name,parents:[_fuoZiel.folderId]})],{type:'application/json'}));
+        body.append('file',file,_b944.name);
+        r=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType',
+          {method:'POST',headers:{Authorization:'Bearer '+gdriveToken},body});
+      }
+      if(!r.ok){showToast('⚠ „'+file.name+'“ wurde NICHT hochgeladen (Fehler '+r.status+')','error',10000);continue;}
       const meta=await r.json().catch(()=>null);
       if(meta&&meta.id){
         const blobUrl=URL.createObjectURL(file);
         _desktopFotoBlobCache.set(meta.id,blobUrl);
         const thumbUrl=await _genLocalThumb(file);
-        taskFotos.push({driveId:meta.id,name:meta.name||file.name,mimeType:meta.mimeType||file.type,caption:'',thumbnailLink:thumbUrl,ts:await _fotoTsFromFile(file)});
-        if(_fuoZiel.ordner)taskFotos[taskFotos.length-1].ordner=_fuoZiel.ordner;
-        showToast('✓ '+file.name+' hochgeladen','success');
+        const _eintrag={driveId:meta.id,name:meta.name||file.name,mimeType:meta.mimeType||file.type,caption:'',thumbnailLink:thumbUrl,ts:await _fotoTsFromFile(file)};
+        if(_fuoZiel.ordner)_eintrag.ordner=_fuoZiel.ordner;
+        if(!_ziel||_ziel.offen()){
+          if(!taskFotos)taskFotos=[];
+          taskFotos.push(_eintrag);
+          scheduleTaskFieldSave(); // nach jeder Datei, damit beim Schließen der Karte nichts fehlt
+          showToast('✓ '+file.name+' hochgeladen','success');
+        }else await _ziel.nachtragen('fotos',_eintrag,file.name);
       }else{
         // b602: Vorher passierte hier gar nichts – die Datei lag in Drive, stand aber in
         // keinem Task, und es gab keinerlei Meldung. Aus Sicht des Nutzers stiller Verlust.
         showToast('⚠ „'+file.name+'" wurde hochgeladen, aber Drive hat keine Kennung zurückgegeben – es ist NICHT im Auftrag. Bitte erneut versuchen.','error',8000);
       }
-    }catch(err){showToast('Fehler: '+err.message,'error');}
+    }catch(err){showToast('⚠ „'+file.name+'“ wurde NICHT hochgeladen ('+err.message+')','error',10000);}
   }
-  renderFotoListDesktop();
-  scheduleTaskFieldSave();
+  if(_ziel)await _ziel.fertig();
+  if(!_ziel||_ziel.offen()){
+    renderFotoListDesktop();
+    scheduleTaskFieldSave();
+  }
 }
 // ══════════════════════════════════════════════
 //  b530: FOTO-EINGANG (Gegenstück zu Mobil v145)
@@ -32772,14 +32858,17 @@ async function _pamZipVorab(files){
 // aber keine Größe vermerkt · neu. Hier zählen auch Dateien, die aus einer Mail kamen – es geht um die Liste
 // „Dokumente“. Zuerst wird die Arbeitskopie gelesen (eine Markierung zeigt sich dort sofort), dann die gespeicherte
 // Karte, denn sie kann Einträge führen, die im offenen Fenster noch fehlen.
-function _pamAnhangSchonDa(datei){
+// ziel (aus _pamAblageZiel): Ist die gemerkte Karte nicht mehr offen, zählt nur sie – nicht die Liste der Karte, die jetzt offen ist.
+function _pamAnhangSchonDa(datei,ziel){
   const neu={art:'neu',eintrag:null};
   if(!datei||!datei.name||typeof _b852Schluessel!=='function')return neu;
-  const arbeit=(typeof taskAttachments!=='undefined'&&Array.isArray(taskAttachments))?taskAttachments:[];
+  const fremd=!!ziel&&!ziel.offen();
+  const arbeit=(!fremd&&typeof taskAttachments!=='undefined'&&Array.isArray(taskAttachments))?taskAttachments:[];
   let karte=null;
   try{
     const id=((document.getElementById('taskId')||{}).value)||'';
-    if(id&&typeof findTaskById==='function')karte=findTaskById(id);
+    if(fremd)karte=ziel.karte();
+    else if(id&&typeof findTaskById==='function')karte=findTaskById(id);
   }catch(e){}
   const liste=arbeit.concat((karte&&Array.isArray(karte.attachments)&&karte.attachments!==arbeit)?karte.attachments:[]);
   const groesse=Number(datei.size)||0;
@@ -32797,10 +32886,11 @@ async function handleFileAttach(e){
   let files=[...e.target.files];
   if(!files.length)return;
   e.target.value='';
+  const _ziel=e.ziel||((typeof _pamAblageZiel==='function')?_pamAblageZiel():null);   // e.ziel: aus der Foto-Tür, beim Auspacken einer ZIP
   // b1030: ZIP mit Fotos → auf Wunsch auspacken; die Fotos gehen durch die Foto-Tür, der Rest bleibt hier
   if(typeof _pamZipVorab==='function'&&files.some(_pamIstZip)){
     const z=await _pamZipVorab(files);
-    if(z.bilder.length&&typeof _handleFotoDrop==='function')await _handleFotoDrop({files:z.bilder});
+    if(z.bilder.length&&typeof _handleFotoDrop==='function')await _handleFotoDrop({files:z.bilder,ziel:_ziel});
     files=z.rest.concat(z.andere);
     if(!files.length)return;
   }
@@ -32809,8 +32899,8 @@ async function handleFileAttach(e){
   // Akten-WURZEL (tGDOrdner) – und „🔄 Aus Ordner einlesen" (_dokSyncOrdner) durchsucht nur
   // den Dokumente-Ordner, fand die Dateien also nie wieder. Der alte Rückfall auf tGD
   // (Bilder) ist raus: ein Dokument im Bilder-Ordner ergibt keinen Sinn.
-  const _wurzelId=_ezFolderId((document.getElementById('tGDOrdner')?.value||'').trim());
-  const folderId=_ezFolderId((document.getElementById('tDokOrdner')?.value||'').trim())||_wurzelId;
+  const _wurzelId=_ziel?_ziel.wurzel:_ezFolderId((document.getElementById('tGDOrdner')?.value||'').trim());
+  const folderId=(_ziel?_ziel.dok:_ezFolderId((document.getElementById('tDokOrdner')?.value||'').trim()))||_wurzelId;
 
   // Doppelschutz: liegt dieselbe Datei schon unter „Dokumente“ dieser Karte, wird sie nicht noch einmal abgelegt.
   // Gleicher Name ohne Leerzeichen und gleiche Größe gelten als dieselbe Datei, eine andere Größe als neue Fassung.
@@ -32822,7 +32912,7 @@ async function handleFileAttach(e){
     const _dopFrag=[];
     files.forEach(function(f){
       if(_fileIsVideo(f))return;
-      if(_pamAnhangSchonDa(f).art==='unsicher'&&_dopFrag.indexOf(f.name)<0)_dopFrag.push(f.name);
+      if(_pamAnhangSchonDa(f,_ziel).art==='unsicher'&&_dopFrag.indexOf(f.name)<0)_dopFrag.push(f.name);
     });
     if(_dopFrag.length){
       const _dopWer=_dopFrag.length===1?'„'+_dopFrag[0]+'“ liegt dem Namen nach schon an der Karte.'
@@ -32836,30 +32926,30 @@ async function handleFileAttach(e){
 
     // #457: Videos gehören in Fotos/Videos (Foto-Ordner), NICHT zu Dateianhängen
     if(_fileIsVideo(file)){
-      const _vFolder=_getDriveFotoFolderId()||_wurzelId; // b600: Wurzel statt folderId – sonst landen Videos im Dokumente-Ordner
+      const _vFolder=(_ziel?_ziel.foto:_getDriveFotoFolderId())||_wurzelId; // b600: Wurzel statt folderId – sonst landen Videos im Dokumente-Ordner
       if(gdriveToken && _vFolder){
-        showToast('⏳ Video „'+file.name+'" → Fotos/Videos…','info',4000);
+        showToast('⏳ Video „'+file.name+'" → Fotos/Videos… PAM bitte offen lassen, bis die Fertig-Meldung kommt','info',9000);
         try{
           // b944: auch hier der Laengen-Check – der Foto-Ordner ist derselbe wie oben.
           let _b944v=(typeof _pamNamePassend==='function')?await _pamNamePassend(_vFolder,file.name):{name:file.name,gekuerzt:false,passt:true,unbekannt:true};
           if(typeof _pamNameFragen==='function')_b944v=_pamNameFragen(_b944v,file.name,true);
           if((_b944v.gekuerzt||!_b944v.passt)&&typeof _pamNameGekuerztMelden==='function')_pamNameGekuerztMelden(_b944v,file.name);
-          const _fd=new FormData();
-          _fd.append('metadata',new Blob([JSON.stringify({name:_b944v.name,parents:[_vFolder]})],{type:'application/json'}));
-          _fd.append('file',file,_b944v.name);
-          const _r=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType',{method:'POST',headers:{Authorization:'Bearer '+gdriveToken},body:_fd});
-          if(!_r.ok){showToast('⚠ Video-Upload fehlgeschlagen ('+_r.status+')','error',5000);continue;}
+          const _r=await _pamVideoHochladen(file,_b944v.name,_vFolder);
+          if(!_r.ok){showToast('⚠ Video „'+file.name+'“ wurde NICHT hochgeladen (Fehler '+_r.status+')','error',10000);continue;}
           const _meta=await _r.json().catch(()=>null);
           if(_meta&&_meta.id){
-            if(!taskFotos)taskFotos=[];
             try{_desktopFotoBlobCache.set(_meta.id,URL.createObjectURL(file));}catch(e2){}
-            taskFotos.push({driveId:_meta.id,name:_meta.name||file.name,mimeType:_meta.mimeType||mime,caption:'',ts:await _fotoTsFromFile(file)});
-            renderFotoListDesktop();scheduleTaskFieldSave();
-            showToast('✅ Video „'+file.name+'" in Fotos/Videos','success',3000);
+            const _eintrag={driveId:_meta.id,name:_meta.name||file.name,mimeType:_meta.mimeType||mime,caption:'',ts:await _fotoTsFromFile(file)};
+            if(!_ziel||_ziel.offen()){
+              if(!taskFotos)taskFotos=[];
+              taskFotos.push(_eintrag);
+              renderFotoListDesktop();scheduleTaskFieldSave();
+              showToast('✅ Video „'+file.name+'" in Fotos/Videos','success',3000);
+            }else await _ziel.nachtragen('fotos',_eintrag,file.name);
           }else{
             showToast('⚠ „'+file.name+'" wurde hochgeladen, aber Drive hat keine Kennung zurückgegeben – das Video ist NICHT im Auftrag. Bitte erneut versuchen.','error',8000); // b602
           }
-        }catch(err){showToast('⚠ Video-Upload fehlgeschlagen: '+err.message,'error',5000);}
+        }catch(err){showToast('⚠ Video „'+file.name+'“ wurde NICHT hochgeladen ('+err.message+')','error',10000);}
       } else {
         showToast('⚠ Kein Drive/Ordner verbunden – Video kann nicht in Fotos/Videos abgelegt werden.','error',6000);
       }
@@ -32868,7 +32958,7 @@ async function handleFileAttach(e){
 
     // Liegt sie schon da, nicht noch einmal ablegen. Dieselbe Datei zweimal in einem Zug: die zweite findet die erste.
     if(typeof _pamAnhangSchonDa==='function'){
-      const _dop=_pamAnhangSchonDa(file);
+      const _dop=_pamAnhangSchonDa(file,_ziel);
       if(_dop.art==='da'){_dopDa.push(_dop.eintrag);_dopNamen.push(file.name);continue;}
       if(_dop.art==='unsicher'&&!_dopJa){_dopNein.push(_dop.eintrag);continue;}
     }
@@ -32884,10 +32974,14 @@ async function handleFileAttach(e){
         const fileId=result.id;
         const url='https://drive.google.com/file/d/'+fileId+'/view';
         const _wl=(typeof _pamWebLinkAusPuffer==='function')?_pamWebLinkAusPuffer(file.name,buf):''; // b1123: .url aus dem Explorer – Adresse gleich mitnehmen (typeof: Prüfsuiten führen Teile aus)
-        taskAttachments.push(Object.assign({name:file.name,type:mime,size:file.size,fileId,url,uploadedAt:new Date().toLocaleDateString('de-DE')},_wl?{webLink:_wl}:{}));
-        renderAttachList();
-        scheduleTaskFieldSave();
-        showToast('✅ "'+file.name+'" hochgeladen','success',3000);
+        const _eintrag=Object.assign({name:file.name,type:mime,size:file.size,fileId,url,uploadedAt:new Date().toLocaleDateString('de-DE')},_wl?{webLink:_wl}:{});
+        if(e.alsRechnung)_eintrag.re=true;
+        if(!_ziel||_ziel.offen()){
+          taskAttachments.push(_eintrag);
+          renderAttachList();
+          scheduleTaskFieldSave();
+          showToast('✅ "'+file.name+'" hochgeladen','success',3000);
+        }else await _ziel.nachtragen('attachments',_eintrag,file.name);
       }catch(err){
         showToast('⚠ Upload fehlgeschlagen: '+err.message,'error',5000);
       }
@@ -32909,7 +33003,10 @@ async function handleFileAttach(e){
       const reader=new FileReader();
       reader.onload=ev=>{
         const _wl=(typeof _pamIstWebLink==='function'&&_pamIstWebLink({name:file.name}))?_pamWebLinkAusText(_pamWebLinkDataText(ev.target.result)):''; // b1123
-        taskAttachments.push(Object.assign({name:file.name,type:mime,size:file.size,data:ev.target.result,uploadedAt:new Date().toLocaleDateString('de-DE')},_wl?{webLink:_wl}:{}));
+        const _eintrag=Object.assign({name:file.name,type:mime,size:file.size,data:ev.target.result,uploadedAt:new Date().toLocaleDateString('de-DE')},_wl?{webLink:_wl}:{});
+        if(e.alsRechnung)_eintrag.re=true;
+        if(_ziel&&!_ziel.offen()){_ziel.nachtragen('attachments',_eintrag,file.name).then(res,res);return;}
+        taskAttachments.push(_eintrag);
         renderAttachList();
         scheduleTaskFieldSave();
         res();
@@ -32917,13 +33014,14 @@ async function handleFileAttach(e){
       reader.readAsDataURL(file);
     });
   }
+  if(_ziel)await _ziel.fertig();
   // Meldung bleibt 8 s stehen wie bei den Mail-Wegen. Die Rückgabe nennt die vorhandenen Einträge – „📎 RE ablegen“
   // markiert dann die vorhandene Datei als Rechnung.
   if(_dopDa.length){
     const _dopText=_dopDa.length===1?'„'+_dopNamen[0]+'“ lag':_dopDa.length+' Dateien lagen';
     showToast('📎 '+_dopText+' schon an der Karte – nicht doppelt abgelegt','info',8000);
   }
-  return {schonDa:_dopDa.concat(_dopNein)};
+  return {schonDa:_dopDa.concat(_dopNein),ziel:_ziel};
 }
 // ══ b1123: Links als Dokument (Frank 07.10.2026) ══════════════════════════════════════
 // „Ich will den Link so wie ein Dokument abspeichern, dass ich ihn wieder aufrufen kann."
@@ -47864,7 +47962,7 @@ async function _pamEmailAntwortenMitVerlauf(){
    sonst zeigt PAM eine alte Fassung weiter und die neuen Spalten bleiben leer.
    Genau das war im Betrieb zu sehen: "woher" war ueberall leer, weil die
    gespeicherte Fassung noch von der Bauart davor stammte. */
-const AB_BAUART=15; // Lesebestätigungen und zitierte Mails erkannt, Name aus der Unterschrift, doppelte Personen zusammengelegt
+const AB_BAUART=16; // als eigener Name zählt nur noch, wer ganz zu uns passt
 let _abLetzte=null;
 const AB_OLLAMA='http://localhost:11434';
 const AB_MODELL='qwen2.5:7b';
@@ -48754,11 +48852,16 @@ function _abIstUnser(m,eigenAdr,eigenDom){
   if(eigenAdr.has(String(m.adresse).toLowerCase()))return true;
   return !AB_FREEMAIL.test(m.adresse)&&eigenDom.has(_abDomain(m.adresse));
 }
-/* Ein Name gilt als unserer, sobald ein Bestandteil passt - "Max Muster" und
-   "M. Muster" sollen beide greifen. */
+// Ein Name gilt als unserer, wenn er GANZ zu uns passt – "Max Muster" und "M. Muster" greifen beide.
+// ⛔ Ein einzelner gleicher Bestandteil reicht nicht: derselbe Vor- oder Nachname oder bloß "GmbH" machte sonst Fremde zu uns,
+// und sie fehlten in der Tabelle. Anreden, Firmenzusätze und Abkürzungen mit Punkt zählen auf beiden Seiten nicht mit.
 function _abIstEigenerName(name,eigeneNamen){
   if(!name||!eigeneNamen||!eigeneNamen.size)return false;
-  return String(name).split(/\s+/).some(w=>w.length>3&&eigeneNamen.has(w.toLowerCase()));
+  const worte=x=>String(x).toLowerCase().replace(/(^|[^a-zäöüß])[a-zäöüß]{1,3}\./g,'$1 ').split(/[^a-zäöüß]+/)
+    .filter(w=>w.length>1&&!/^(?:herrn?|frau|hr|fr|familie|fam|dr|prof|dipl|ing|firma|fa|gmbh|mbh|gbr|ohg|kg|ag|co|ev|und|dachdeckermeister|dachdeckerei|zimmermeister)$/.test(w));
+  const eigene=new Set();eigeneNamen.forEach(x=>worte(x).forEach(w=>eigene.add(w)));
+  const w=worte(name);
+  return w.some(x=>x.length>3)&&w.every(x=>eigene.has(x));
 }
 /* Die eigentliche Meldung - das, was jemand wirklich geschrieben hat.
 
@@ -49062,13 +49165,15 @@ async function _abBauen(task,vonHand){
   const eigeneNamen=new Set();
   try{const f=(typeof _pamFirma==='function')?_pamFirma():null;
     String((f&&f.name)||'').split(/[^A-Za-z\u00C4\u00D6\u00DC\u00E4\u00F6\u00FC\u00DF-]+/)
-      .filter(w=>w.length>3&&!/^(GmbH|GbR|mbH|Dachdeckermeister|Zimmermeister)$/i.test(w))
+      .filter(w=>w.length>1&&!/^(GmbH|GbR|mbH|Dachdeckermeister|Zimmermeister)$/i.test(w))
       .forEach(w=>eigeneNamen.add(w.toLowerCase()));}catch(e){}
   const eigenAdr=_abEigeneAdressen(),eigenDom=_abEigeneDomains(mails);
+  // Im Firmennamen steht oft nur der Nachname. Den Vornamen kennt PAM aus unseren eigenen Adressen (vorname.nachname@…).
+  eigenAdr.forEach(a=>{const l=String(a).split('@')[0];if(/^[a-zäöüß]+[._-][a-zäöüß]+$/i.test(l))l.split(/[._-]/).forEach(w=>{if(w.length>1)eigeneNamen.add(w.toLowerCase());});});
   mails.forEach(m=>{
     const unser=(_abIstAusgang(m))||eigenAdr.has(String(m.adresse).toLowerCase())||
                 (!AB_FREEMAIL.test(m.adresse)&&eigenDom.has(_abDomain(m.adresse)));
-    if(unser){if(m.absName)String(m.absName).split(/\s+/).forEach(w=>{if(w.length>3)eigeneNamen.add(w.toLowerCase());});}
+    if(unser){if(m.absName)String(m.absName).split(/\s+/).forEach(w=>{if(w.length>1)eigeneNamen.add(w.toLowerCase());});}
   });
   const hv=String((task&&task.hausverwaltung)||'').trim();
   /* b961: Rolle je Absender-NAME merken. Weitergeleitete Stufen tragen oft nur den Namen
@@ -49121,7 +49226,7 @@ async function _abBauen(task,vonHand){
       /* Die Kontakte tragen das Datum ihrer Nachricht mit - die Spalte "woher"
          beantwortet Franks Frage "ich weiss nicht, wann". */
       if(eigen&&s.gez&&_abIstUnser(m,eigenAdr,eigenDom))
-        String(s.gez).split(/\s+/).forEach(w=>{if(w.length>3)eigeneNamen.add(w.toLowerCase());});
+        String(s.gez).split(/\s+/).forEach(w=>{if(w.length>1)eigeneNamen.add(w.toLowerCase());});
       const nummern=_abKontakte(kurz);
       /* b961: Rolle und Herkunft je Abschnitt – daran hängt, welcher Abschnitt als Meldung
          unter „Worum geht's" steht (siehe _abMeldung). Bei weitergeleiteten Stufen kommt die
@@ -49519,6 +49624,38 @@ function _abKorrZuordnen(korr,personen){
     if(wer>=0&&best>punkte[wer]){aus[wer]=ci;punkte[wer]=best;}
   });
   return aus;
+}
+// Die Rufnummern einer BELIEBIGEN Karte, wie sie gelten – für Anrufliste und MF-Datei. Ohne Berichtigung ist es die gelesene Liste,
+// unverändert. Sonst fehlt Ausgeblendetes, und Name, Nummer und Rolle sind die von Hand gesetzten (krolle = von Hand gewählte Rolle).
+// Berichtigt wird eine PERSON, hier steht je NUMMER eine Zeile – deshalb der Weg über _abAllePersonen.
+// ⛔ Nicht _abPersonen nehmen: die liest die Kontakte der Karte, die gerade offen ist.
+function _abKontakteGelten(t){
+  const d=(t&&t._aufEinenBlick)||{},liste=Array.isArray(d.kontakte)?d.kontakte:[],korr=Array.isArray(d.korr)?d.korr:[];
+  if(!korr.length)return liste;
+  try{
+    const leute=_abAllePersonen(d)||[],zu=_abKorrZuordnen(korr,leute),raus=[];
+    const zeile=(k,c,i)=>{
+      const e=Object.assign({},k);
+      if(c.n!=null)e.name=c.n;
+      if(c.r!=null){e.krolle=c.r;e.rolle=_abRolleText(c.r);}
+      if(c.t!=null&&_abNrZiffern(k.nr)===_abNrZiffern(leute[i].telefon))e.nr=c.t;
+      return e;
+    };
+    liste.forEach(k=>{
+      if(!k)return;
+      const nr=_abNrZiffern(k.nr),schl=_abNameSchl(k.name);
+      let i=nr?leute.findIndex(p=>_abNrZiffern(p.telefon)===nr||_abNrZiffern(p.telefon2)===nr):-1;
+      if(i<0&&schl)i=leute.findIndex(p=>_abNameWorte(_abNameSchl(p.name))===_abNameWorte(schl));
+      const c=(i>=0&&zu[i]>=0)?korr[zu[i]]:null;
+      if(!c)raus.push(k);else if(!c.weg)raus.push(zeile(k,c,i));
+    });
+    // Nummer von Hand eingetragen bei jemandem, der in den Nachrichten ohne Nummer stand: kommt hinten dazu.
+    leute.forEach((p,i)=>{
+      const c=zu[i]>=0?korr[zu[i]]:null,nr=c&&!c.weg?_abNrZiffern(c.t):'';
+      if(nr&&!raus.some(k=>_abNrZiffern(k.nr)===nr))raus.push(zeile({name:p.name||'',rolle:p.rolle||'',nr:p.telefon||''},c,i));
+    });
+    return raus;
+  }catch(e){console.warn('[Auf einen Blick]',e);return liste;}
 }
 // Die Personen, wie sie gelten. Reihenfolge der Wahrheit: Kontakt der Karte – von Hand Berichtigtes – was PAM gelesen hat.
 // Der Stift schreibt beides zugleich; wer danach den Kontakt in der Karte ändert, ist der Neuere und gewinnt.
@@ -61539,10 +61676,11 @@ function _openAttachThumbnailGrid(){
 async function _handleFotoDrop(dt){
   let alle=[...dt.files];
   let _zipWeg=[];
+  const _ziel=dt.ziel||((typeof _pamAblageZiel==='function')?_pamAblageZiel():null);   // dt.ziel: aus der Dokumente-Tür, beim Auspacken einer ZIP
   // b1030: ZIP mit Fotos → auf Wunsch auspacken; Videos + andere Dateien gehen durch die Dokumente-Tür
   if(typeof _pamZipVorab==='function'&&alle.some(_pamIstZip)){
     const z=await _pamZipVorab(alle);
-    if(z.andere.length&&typeof handleFileAttach==='function')await handleFileAttach({target:{files:z.andere,value:''},preventDefault:()=>{}});
+    if(z.andere.length&&typeof handleFileAttach==='function')await handleFileAttach({target:{files:z.andere,value:''},ziel:_ziel,preventDefault:()=>{}});
     alle=z.rest.filter(f=>!_pamIstZip(f)).concat(z.bilder);
     if(!z.abgelehnt)_zipWeg=z.rest.filter(_pamIstZip);
     if(!alle.length){
@@ -61560,7 +61698,7 @@ async function _handleFotoDrop(dt){
   // b887: Notbetrieb – Datei über den Helfer auf diesen PC, Google lädt später selbst hoch
   if(typeof PAM_NOTBETRIEB!=='undefined'&&PAM_NOTBETRIEB){await _nbFotoDateienAblegen(files);return;}
   if(!gdriveToken){showToast('⚠ Bitte zuerst mit Google Drive verbinden','error');return;}
-  const folderId=_getDriveFotoFolderId();
+  const folderId=_ziel?_ziel.foto:_getDriveFotoFolderId();
   if(!folderId){
     const sect=document.getElementById('tVerkSect');
     if(sect&&!sect.classList.contains('open'))toggleFormSection('tVerkSect');
@@ -61568,10 +61706,6 @@ async function _handleFotoDrop(dt){
     setTimeout(()=>{const el=document.getElementById('tGD');if(el){el.focus();el.style.outline='2px solid var(--accent)';}},300);
     return;
   }
-  // Ein Video lädt lange. Wird die Karte dabei geschlossen oder gewechselt, gehört der Eintrag trotzdem an DIESE Karte.
-  const _karteId=document.getElementById('taskId')?.value||'';
-  const _nochOffen=()=>!_karteId||(document.getElementById('taskId')?.value||'')===_karteId;
-  let _fremdNeu=0;
   // einmal je Stapel fragen, in welchen Unterordner – nur wenn es etwas zu wählen gibt (_fuoBrauchtFrage)
   let _fuoZiel={folderId:folderId,ordner:''};
   if(typeof _fuoZielWaehlen==='function'){
@@ -61581,26 +61715,14 @@ async function _handleFotoDrop(dt){
   }
   const _mitVideo=typeof _fileIsVideo==='function'&&files.some(_fileIsVideo);
   showToast('📷 '+files.length+(files.length===1?' Datei wird':' Dateien werden')+' hochgeladen…'+(_mitVideo?' Videos brauchen länger – PAM bitte offen lassen, bis „✓ hochgeladen“ kommt':''),'info',_mitVideo?9000:3000);
-  if(!taskFotos)taskFotos=[];
   for(const file of files){
     try{
-      const body=new FormData();
-      body.append('metadata',new Blob([JSON.stringify({name:file.name,parents:[_fuoZiel.folderId]})],{type:'application/json'}));
-      body.append('file',file,file.name);
       let r;
-      if(typeof _fileIsVideo==='function'&&_fileIsVideo(file)){
-        // Videos sind groß: erst eine Upload-Adresse holen, dann die Datei selbst schicken. Der Browser liest sie dabei
-        // stückweise von der Platte, sie muss nicht in den Arbeitsspeicher passen.
-        const _art=file.type||'application/octet-stream';
-        r=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType',
-          {method:'POST',headers:{Authorization:'Bearer '+gdriveToken,'Content-Type':'application/json; charset=UTF-8','X-Upload-Content-Type':_art,'X-Upload-Content-Length':String(file.size)},
-           body:JSON.stringify({name:file.name,parents:[_fuoZiel.folderId]})});
-        if(r.ok){
-          const _adresse=r.headers.get('Location');
-          if(!_adresse)throw new Error('keine Upload-Adresse erhalten');
-          r=await fetch(_adresse,{method:'PUT',headers:{'Content-Type':_art},body:file});
-        }
-      }else{
+      if(typeof _fileIsVideo==='function'&&_fileIsVideo(file))r=await _pamVideoHochladen(file,file.name,_fuoZiel.folderId);
+      else{
+        const body=new FormData();
+        body.append('metadata',new Blob([JSON.stringify({name:file.name,parents:[_fuoZiel.folderId]})],{type:'application/json'}));
+        body.append('file',file,file.name);
         r=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType',
           {method:'POST',headers:{Authorization:'Bearer '+gdriveToken},body});
       }
@@ -61612,19 +61734,12 @@ async function _handleFotoDrop(dt){
         const thumbUrl=await _genLocalThumb(file);
         const _eintrag={driveId:meta.id,name:meta.name||file.name,mimeType:meta.mimeType||file.type,caption:'',thumbnailLink:thumbUrl,ts:await _fotoTsFromFile(file)};
         if(_fuoZiel.ordner)_eintrag.ordner=_fuoZiel.ordner;
-        if(_nochOffen()){
+        if(!_ziel||_ziel.offen()){
           if(!taskFotos)taskFotos=[];
           taskFotos.push(_eintrag);
           scheduleTaskFieldSave(); // nach jeder Datei, damit beim Schließen der Karte nichts fehlt
           showToast('✓ '+file.name+' hochgeladen','success');
-        }else{
-          const _karte=findTaskById(_karteId);
-          if(_karte){
-            if(!_karte.fotos)_karte.fotos=[];
-            _karte.fotos.push(_eintrag);_fremdNeu++;
-            showToast('✓ '+file.name+' hochgeladen – an „'+(_karte.title||'Karte')+'“','success',6000);
-          }else showToast('⚠ „'+file.name+'“ liegt im Foto-Ordner, aber die Karte dazu wurde nicht gefunden – dort bitte „Ordner abgleichen“','error',12000);
-        }
+        }else await _ziel.nachtragen('fotos',_eintrag,file.name);
       }else{
         // b602: Vorher passierte hier gar nichts – die Datei lag in Drive, stand aber in
         // keinem Task, und es gab keinerlei Meldung. Aus Sicht des Nutzers stiller Verlust.
@@ -61632,12 +61747,8 @@ async function _handleFotoDrop(dt){
       }
     }catch(err){showToast('⚠ „'+file.name+'“ wurde NICHT hochgeladen ('+err.message+')','error',10000);}
   }
-  if(_fremdNeu){
-    await autoSave();
-    try{pushToSync();}catch(e){console.warn('[Foto-Ablage]',e);}
-    if(typeof render==='function')render();
-  }
-  if(_nochOffen()){
+  if(_ziel)await _ziel.fertig();
+  if(!_ziel||_ziel.offen()){
     renderFotoListDesktop();
     scheduleTaskFieldSave();
   }
@@ -63808,6 +63919,7 @@ function closeModal(){
   // ohne Snapshot) → Handy-Änderungen an diesem Task wurden überschrieben.
   // saveTaskData() ist zu diesem Zeitpunkt bereits gelaufen (siehe oben).
   const _tidClear=document.getElementById('taskId');if(_tidClear)_tidClear.value='';
+  if(typeof _pamNeuKarte!=='undefined')_pamNeuKarte=null; // siehe _pamAblageZiel
   collapseAllTaskSections();
   // E-Mail-Block einklappen + Chips zurücksetzen
   ['pamGmailBody','pamOutlookBody'].forEach(id=>{const el=document.getElementById(id);if(el)el.style.display='none';});
@@ -63873,6 +63985,7 @@ function openNewTaskModal(){
   _taskModalDirty = false;     // Dirty-Flag zurücksetzen
   _pamActiveTaskId=''; // Fallback-ID zurücksetzen (verhindert Laden beim falschen Task)
   document.getElementById('taskId').value='';
+  if(typeof _pamNeuKarte!=='undefined')_pamNeuKarte={id:''}; // siehe _pamAblageZiel
   document.getElementById('taskTitleInput').value='';
   document.getElementById('taskDescInput').value='';
   _kiSetzen(''); // b946: sonst steht die Kurzinfo des vorigen Tasks im nächsten Fenster
@@ -69367,7 +69480,7 @@ function _pamAnrufNummern(t){
     const vorn=liste.filter(function(e){return e.markiert;}),rest=liste.filter(function(e){return !e.markiert;});
     return {quelle:'karte',liste:vorn.concat(rest)};
   }
-  (((t&&t._aufEinenBlick)||{}).kontakte||[]).forEach(function(p){
+  ((typeof _abKontakteGelten==='function')?_abKontakteGelten(t):((t&&t._aufEinenBlick)||{}).kontakte||[]).forEach(function(p){ // typeof: Prüfsuiten führen diese Funktion allein aus
     if(!p)return;
     nimm(p.name,p.rolle,p.nr,false);
   });
@@ -69934,7 +70047,7 @@ function _pamAnrufPasst(t,board,q,zusatz){
   const liste=function(x){return Array.isArray(x)?x:[];};
   const teile=[t&&t.title,t&&t.adresse,board,t&&t.status],nrn=[];
   liste(t&&t.kontakte).forEach(function(k){if(!k)return;teile.push(k.name,rolle(k.rolle));nrn.push(k.tel,k.tel2);});
-  liste(((t&&t._aufEinenBlick)||{}).kontakte).forEach(function(p){if(!p)return;teile.push(p.name,p.rolle);nrn.push(p.nr);});
+  liste(((typeof _abKontakteGelten==='function')?_abKontakteGelten(t):((t&&t._aufEinenBlick)||{}).kontakte)).forEach(function(p){if(!p)return;teile.push(p.name,p.rolle);nrn.push(p.nr);});
   liste(zusatz).forEach(function(z){if(!z)return;teile.push(z.name);nrn.push(z.nr);});
   const text=_pamAnrufSuchNorm(teile.concat(nrn).filter(Boolean).join(' | '));
   const ziffern=q.replace(/[^0-9]/g,'');
@@ -70160,7 +70273,7 @@ function _pamWahlMerken(taskId,nr,name){
     let wer=String(name||'').trim();
     if(!wer){
       (t.kontakte||[]).forEach(function(c){if(!wer&&c&&(_pamWahlNorm(c.tel)===k||_pamWahlNorm(c.tel2)===k))wer=String(c.name||'').trim();});
-      (((t._aufEinenBlick||{}).kontakte)||[]).forEach(function(p){if(!wer&&p&&_pamWahlNorm(p.nr)===k)wer=String(p.name||'').trim();});
+      (((typeof _abKontakteGelten==='function')?_abKontakteGelten(t):(t._aufEinenBlick||{}).kontakte)||[]).forEach(function(p){if(!wer&&p&&_pamWahlNorm(p.nr)===k)wer=String(p.name||'').trim();});
     }
     t.anrufWahlen.push({ts:new Date(jetzt).toISOString(),nr:String(nr).trim(),name:wer,von:'PC'}); // b1079: Gerät – die Kennung ts|nr bleibt gleich
     setTimeout(function(){
@@ -70949,7 +71062,7 @@ function _pamAnrufHandWahl(taskId,nr,name,d){
   let wer=String(name||'').trim();
   if(!wer){
     (t.kontakte||[]).forEach(function(c){if(!wer&&c&&(_pamWahlNorm(c.tel)===k||_pamWahlNorm(c.tel2)===k))wer=String(c.name||'').trim();});
-    (((t._aufEinenBlick||{}).kontakte)||[]).forEach(function(p){if(!wer&&p&&_pamWahlNorm(p.nr)===k)wer=String(p.name||'').trim();});
+    (((typeof _abKontakteGelten==='function')?_abKontakteGelten(t):(t._aufEinenBlick||{}).kontakte)||[]).forEach(function(p){if(!wer&&p&&_pamWahlNorm(p.nr)===k)wer=String(p.name||'').trim();});
   }
   const ts=_pamWahlFreieTs(t,nr,d.toISOString());
   t.anrufWahlen.push({ts:ts,nr:String(nr).trim(),name:wer,von:'von Hand'});
@@ -71143,7 +71256,7 @@ function _pamWahlHandMerken(taskId,nr,name,tag,zeit){
     let wer=String(name||'').trim();
     if(!wer){
       (t.kontakte||[]).forEach(function(c){if(!wer&&c&&(_pamWahlNorm(c.tel)===k||_pamWahlNorm(c.tel2)===k))wer=String(c.name||'').trim();});
-      (((t._aufEinenBlick||{}).kontakte)||[]).forEach(function(p){if(!wer&&p&&_pamWahlNorm(p.nr)===k)wer=String(p.name||'').trim();});
+      (((typeof _abKontakteGelten==='function')?_abKontakteGelten(t):(t._aufEinenBlick||{}).kontakte)||[]).forEach(function(p){if(!wer&&p&&_pamWahlNorm(p.nr)===k)wer=String(p.name||'').trim();});
     }
     t.anrufWahlen.push({ts:ts,nr:String(nr).trim(),name:wer,von:'von Hand'});
     try{
