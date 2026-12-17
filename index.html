@@ -10772,7 +10772,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-16 · #1385'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-16-b1385) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-17 · #1386'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-17-b1386) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -28739,10 +28739,12 @@ async function _b1221OrdnerMitKst(){
 // (Felder am 16.10.2026 in Auftrag.dll gemessen und mit drei Proben bestätigt: MieterFullname, ObjektLage,
 // ObjektStrasse, ObjektPLZ, ObjektOrt, MieterEmail, MieterMobil, MieterTelefon1/2, SachbearbName, Hinweis).
 // MF legt daraus Rep. UND Baustelle (mit Kostenstelle) selbst an. In der Vorlage „ptp-import“ steht der Mieter
-// in Baustellen-Zeile 1 und der Schadenstext in „Adr Auftraggeber Zeile 1“ (= SachbearbName); „Hinweis“ landet
-// in den Notizen des Reps. Die Hausverwaltung steht NIE in der Datei – die wählt Frank in MF aus dem Kundenstamm.
-// Das BV (Bauvorhaben) kennt der Import nicht: PAM legt es in die Zwischenablage, in MF kommt es über
-// Bearbeiten → Textvariablen → Bauvorhaben hinein. Ablage: fester Drive-Ordner „MF-Import“ neben workboard.json
+// in Baustellen-Zeile 1; „Hinweis“ landet in den Notizen des Reps. Den Kunden (mit Anschrift) wählt Frank in MF aus dem
+// Kundenstamm – ins Fenster „Baustelle“ trägt MF ihn beim Einlesen NICHT ein. Dort steht unter „Anschrift Auftraggeber“ nur
+// SachbearbName, SachbearbTelefon und SachbearbEMail aus der Datei (gemessen 17.12.2026); Straße und Ort gibt es dafür nicht.
+// Darum gehen Verwaltung + Ansprechpartner dorthin, nicht mehr BV und Schadenstext. Beide kennt der Import nicht:
+// PAM zeigt sie nach dem Schreiben in einem Kästchen zum Kopieren (BV: Bearbeiten → Textvariablen → Bauvorhaben).
+// MieterTelefon2 nimmt MF an, zeigt es aber nirgends – die zweite Nummer geht deshalb als MieterMobil. Ablage: fester Drive-Ordner „MF-Import“ neben workboard.json
 // (Frank 16.10.2026: fester Ordner, in MF einmal angeheftet; Kartenordner = jedes Mal durchklicken), Windows-1252
 // wie alles, was MF dach liest. Quelle: Mail-Karte = „Auf einen Blick“ (_aufEinenBlick: Objekt, Mieter + Telefon
 // aus dem Mailtext, Betreff, Mailtext), Auftragskarte = ihre Felder (Adresse, Rechnungsanschrift, Kontakt „Mieter“,
@@ -28833,11 +28835,43 @@ function _emNameAusAbsender(s){
   const m=/^\s*"?([^"<]*?)"?\s*<[^>]*>\s*$/.exec(t);
   return m?m[1].trim():t;
 }
+// zwei Nummern → Telefon und Mobil. Eine allein bleibt bei „Telefon“ (nur das wird im Rep. gedruckt), die zweite geht nach
+// „Mobil“ – auch Festnetz, sonst wäre sie in MF weg. Steht das Handy vorn und das Festnetz hinten, wird getauscht.
+function _mfRepNummern(a,b){
+  const roh=function(s){return String(s||'').trim();};
+  const z=function(s){return roh(s).replace(/\(0\)/g,'').replace(/[^0-9+]/g,'').replace(/^(?:\+|00)490?/,'0');};
+  const handy=function(s){return /^01[567]/.test(z(s));};
+  let t=roh(a), m=roh(b);
+  if(!t){t=m;m='';}
+  if(m&&z(m)===z(t))m='';
+  if(m&&handy(t)&&!handy(m)){const x=t;t=m;m=x;}
+  return {tel:t,mobil:m};
+}
+// der Auftraggeber fürs Fenster „Baustelle“: Verwaltung, Ansprechpartner · Telefon · E-Mail. Kontakt der Karte zuerst
+// (Auftraggeber vor Hausverwaltung vor Privatkunde), sonst der Absender der Mail – aber nur, wenn er als Auftraggeber erkannt ist.
+function _mfRepAuftraggeber(t,ab,kont){
+  const w=function(s){const x=String(s||'').replace(/\s+/g,' ').trim();return x.charAt(0)==='('?'':x;};
+  const firma=w(t&&t.hausverwaltung);
+  let k=null;
+  ['ag','hausverwaltung','privatkunde'].some(function(r){k=(kont||[]).find(function(x){return x&&x.rolle===r&&(w(x.name)||w(x.ansprechpartner)||w(x.tel)||w(x.email));})||null;return !!k;});
+  let name='',ansp='',tel='',mail='';
+  if(k){name=w(k.name);ansp=w(k.ansprechpartner);tel=w(k.tel)||w(k.tel2);mail=w(k.email);}
+  else if(ab&&/^(?:Hausverwaltung|Genossenschaft|Auftraggeber|Privatperson|Privatkunde)$/i.test(String(ab.rolle||'').trim())){
+    name=w(ab.absender);tel=w(ab.absTel);mail=w(ab.absAdr);
+  }
+  const l=function(s){return s.toLowerCase();};
+  // Kurzname und voller Firmenname meinen dieselbe Verwaltung → nur der längere
+  let f=firma;
+  if(f&&name&&l(name).indexOf(l(f))>=0)f='';
+  else if(f&&name&&l(f).indexOf(l(name))>=0)name='';
+  if(ansp&&(l(ansp)===l(name)||l(ansp)===l(f)))ansp='';
+  return {ag:[f,name,ansp].filter(Boolean).join(', '),agTel:tel,agMail:mail};
+}
 // Was aus der Karte in den Rep. kommt. Auftragskarte (Adresse/HV/Schadensbild/Rechnungsanschrift vorhanden) zuerst
 // aus ihren Feldern, Lücken aus „Auf einen Blick“; Mail-Karte nur aus „Auf einen Blick“.
 function _mfRepAusKarte(task){
   const t=task||{}, ab=t._aufEinenBlick||{};
-  const d={mieter:'',tel:'',tel2:'',mobil:'',email:'',lage:'',strasse:'',plz:'',ort:'',schaden:'',bv:'',objekt:'',hv:'',absender:'',absAdr:'',quelle:'',plzWoher:'',name:''};
+  const d={mieter:'',tel:'',tel2:'',mobil:'',email:'',lage:'',strasse:'',plz:'',ort:'',schaden:'',bv:'',objekt:'',hv:'',absender:'',absAdr:'',quelle:'',plzWoher:'',name:'',ag:'',agTel:'',agMail:''};
   const istAuftrag=!!(t.adresse||t.hausverwaltung||t.schadensbild||t.rechnungsanschrift);
   const kont=Array.isArray(t.kontakte)?t.kontakte:[];
   const abAlle=(typeof _abKontakteGelten==='function')?_abKontakteGelten(t):ab.kontakte; // mit den Berichtigungen von Hand
@@ -28849,6 +28883,8 @@ function _mfRepAusKarte(task){
   const mK=kont.find(function(k){return k&&/^mieter$/i.test(String(k.rolle||''));})||null;
   if(mK){d.mieter=mK.name||'';d.tel=mK.tel||'';d.tel2=mK.tel2||'';d.email=mK.email||'';}
   else if(abMieter){d.mieter=abMieter.name||'';d.tel=abMieter.nr||'';}
+  const nrn=_mfRepNummern(d.tel,d.tel2);d.tel=nrn.tel;d.mobil=nrn.mobil;d.tel2='';
+  Object.assign(d,_mfRepAuftraggeber(t,ab,kont));
   // b1234: zuerst „Auf einen Blick“, dann der Name aus der Absenderzeile, erst zuletzt das Namensfeld (das war bei Umlauten abgeschnitten)
   d.absender=String(ab.absender||((typeof _emNameAusAbsender==='function'&&/<[^>]*>/.test(String(t.emailSender||'')))?_emNameAusAbsender(t.emailSender):'')||t.emailSenderName||'').trim();
   d.absRolle=String(ab.rolle||'').trim(); // b1234: für den Warnhinweis im Prüf-Fenster
@@ -28897,15 +28933,11 @@ function _mfRepXml(d){
   const NL=String.fromCharCode(13,10), x=_mfRepXmlText;
   const z=function(name,wert){const w=String(wert||'').trim();return w?'    <'+name+'>'+x(w)+'</'+name+'>'+NL:'';};
   const hinweis=String(d.schaden||'').trim()+(d.quelle?NL+String(d.quelle).trim():'');
-  // b1232: das BV als eigene erste Zeile über dem Schadenstext – so steht es GEDRUCKT im Rep. unter „Beschreibung“
-  // und lässt sich in MF dach von dort kopieren (Frank 18.10.2026; in MF gemessen: der Zeilenumbruch bleibt, Probe 4).
-  const _bv=String(d.bv||'').trim(), _sch=String(d.schaden||'').trim();
-  const beschreibung=(_bv?'BV: '+_bv+(_sch?NL:''):'')+_sch;
   return '<?xml version="1.0" encoding="windows-1252"?>'+NL
     +'<Dokumente>'+NL+'  <Dokument>'+NL
     +z('MieterFullname',d.mieter)+z('ObjektLage',d.lage)+z('ObjektStrasse',d.strasse)+z('ObjektPLZ',d.plz)+z('ObjektOrt',d.ort)
-    +z('MieterEmail',d.email)+z('MieterMobil',d.mobil)+z('MieterTelefon1',d.tel)+z('MieterTelefon2',d.tel2)
-    +z('SachbearbName',beschreibung)+z('Hinweis',hinweis)
+    +z('MieterEmail',d.email)+z('MieterMobil',d.mobil)+z('MieterTelefon1',d.tel)
+    +z('SachbearbName',d.ag)+z('SachbearbTelefon',d.agTel)+z('SachbearbEMail',d.agMail)+z('Hinweis',hinweis)
     +'  </Dokument>'+NL+'</Dokumente>'+NL;
 }
 // Ordner „MF-Import“ neben workboard.json suchen, sonst anlegen (wie die Zettel-Anhänge, b1029).
@@ -29004,7 +29036,7 @@ function _mfRepFenster(d){
     ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:100002;display:flex;align-items:center;justify-content:center;';
     ov.innerHTML='<div style="background:var(--bg2);border:1px solid var(--border);border-radius:12px;padding:18px 22px;width:580px;max-width:96vw;max-height:92vh;overflow:auto;box-shadow:0 8px 32px rgba(0,0,0,.5);">'
       +'<div style="font-size:14px;font-weight:700;color:var(--text);">📄 Reparaturauftrag für MF dach</div>'
-      +'<div style="font-size:12px;color:var(--text2);margin-top:4px;line-height:1.5;">Prüfen, bei Bedarf ändern, dann „Datei schreiben“. <b>Gelb</b> = fehlt noch. In MF dach wählst du danach Hausverwaltung und Ansprechpartner aus dem Kundenstamm'+(wer?' – hier: <b>'+e(wer)+'</b>'+(d.absAdr?' ('+e(d.absAdr)+')':''):'')+'.</div>'
+      +'<div style="font-size:12px;color:var(--text2);margin-top:4px;line-height:1.5;">Prüfen, bei Bedarf ändern, dann „Datei schreiben“. <b>Gelb</b> = fehlt noch. In MF dach wählst du danach Hausverwaltung und Ansprechpartner aus dem Kundenstamm'+(wer?' – hier: <b>'+e(wer)+'</b>'+(d.absAdr?' ('+e(d.absAdr)+')':''):'')+', als Vortext <b>ptp-import</b>.</div>'
       // b1234: Warnhinweis – keine Adresse erkannt UND der Absender ist keine bekannte Hausverwaltung (P86). PAM entscheidet nichts.
       +((!String(d.strasse||'').trim()&&!String(d.hv||'').trim()&&!/^(Hausverwaltung|Genossenschaft)$/i.test(String(d.absRolle||'')))
         ?'<div data-mfrep-warn="1" style="margin-top:10px;padding:8px 10px;border-radius:8px;border:1px solid #e0a800;background:#fff3bf;color:#5c4400;font-size:12px;line-height:1.5;">⚠ In dieser Mail steht keine Adresse, und der Absender ist keine bekannte Hausverwaltung – <b>ist das wirklich ein Reparaturauftrag?</b> Wenn ja: Angaben eintragen und „Datei schreiben“. Sonst „Abbrechen“ – dann wird nichts geschrieben.</div>':'')
@@ -29015,9 +29047,11 @@ function _mfRepFenster(d){
       +'<div style="display:flex;gap:10px;"><div style="flex:1;">'+feld('tel','Telefon',d.tel)+'</div><div style="flex:1;">'+feld('mobil','Mobil',d.mobil)+'</div></div>'
       +feld('email','E-Mail Mieter (nur im Baustellen-Fenster von MF, nicht im Druck)',d.email)
       +'<div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><button type="button" data-mfkb="1" style="padding:5px 10px;border-radius:7px;border:1px solid var(--border);background:var(--bg3);color:var(--text);font-size:12px;cursor:pointer;">🔎 In MF dach nachsehen</button><span style="font-size:11px;color:var(--text2);">Steht der Mieter mit dieser Nummer schon im Kundenstamm? Nur am Büro-PC, die Kunden-Brücke muss laufen.</span></div>'
-      +'<label style="display:block;font-size:11px;color:var(--text2);margin-top:8px;">Beschreibung / Schadensbild (wird gedruckt)</label>'
+      +feld('ag','Auftraggeber: Verwaltung, Ansprechpartner (Baustellen-Fenster von MF)',d.ag)
+      +'<div style="display:flex;gap:10px;"><div style="flex:1;">'+feld('agTel','Telefon Auftraggeber',d.agTel)+'</div><div style="flex:1;">'+feld('agMail','E-Mail Auftraggeber',d.agMail)+'</div></div>'
+      +'<label style="display:block;font-size:11px;color:var(--text2);margin-top:8px;">Beschreibung / Schadensbild – danach zum Kopieren bereit, in MF unter „Beschreibung“ einfügen</label>'
       +'<textarea data-mfrep="schaden" rows="4" style="width:100%;box-sizing:border-box;padding:5px 7px;border:1px solid var(--border);border-radius:6px;font-size:13px;color:var(--text);background:var(--bg);'+(String(d.schaden||'').trim()?'':gelb)+'">'+e(d.schaden)+'</textarea>'
-      +feld('bv','BV (Bauvorhaben) – steht im Rep. als erste Zeile unter „Beschreibung“ und kommt in die Zwischenablage; in MF: Bearbeiten → Textvariablen → Bauvorhaben → Strg+V',d.bv)
+      +feld('bv','BV (Bauvorhaben) – danach zum Kopieren bereit; in MF: Bearbeiten → Textvariablen → Bauvorhaben → Strg+V',d.bv)
       +feld('name','Dateiname im Drive-Ordner „'+MFREP_ORDNER+'“',d.name)
       // b1233: Häkchen „REP-Auftrag gleich mit anlegen“ (Frank 18.10.2026: standardmäßig an) + was mit der Karte passiert
       +'<label style="display:flex;gap:8px;align-items:center;margin-top:12px;font-size:13px;color:var(--text);cursor:pointer;"><input type="checkbox" data-mfrep-chk="rep"'+(d.repAuftrag===false?'':' checked')+'> 🔧 REP-Auftrag in PAM gleich mit anlegen</label>'
@@ -29106,6 +29140,37 @@ function _mfKbAusRepFenster(fenster){
   return _mfKbOeffnen({name:lies('mieter'),tel:lies('tel'),tel2:lies('mobil'),mail:lies('email'),rolle:'mieter',
     strasse:[lies('strasse'),[lies('plz'),lies('ort')].filter(Boolean).join(' ')].filter(Boolean).join(', ')});
 }
+// Kästchen nach dem Schreiben: BV und Schadenstext je mit Knopf. Es liegt frei unten rechts und sperrt PAM nicht – Frank
+// wechselt zwischen MF dach und PAM hin und her. Jeder Klick kopiert neu (ein Bildschirmfoto überschreibt die Zwischenablage).
+function _mfRepKopierKasten(w,name,bvSchon){
+  const alt=document.getElementById('_mfRepKasten');if(alt)alt.remove();
+  const e=(typeof _escHtml==='function')?_escHtml:function(s){return String(s||'');};
+  const teile=[['bv','BV',String((w&&w.bv)||'').trim(),'in MF: Bearbeiten → Textvariablen → Bauvorhaben'],['schaden','Schadenstext',String((w&&w.schaden)||'').trim(),'in MF: unter „Beschreibung / Schadensbild“']].filter(function(x){return x[2];});
+  if(!teile.length)return null;
+  const k=document.createElement('div');
+  k.id='_mfRepKasten';
+  k.style.cssText='position:fixed;right:24px;bottom:80px;width:380px;max-width:calc(100vw - 48px);z-index:100003;background:var(--bg2);color:var(--text);border:1px solid var(--accent);border-radius:12px;padding:14px 16px;box-shadow:0 8px 32px rgba(0,0,0,.45);font-size:13px;box-sizing:border-box;';
+  k.innerHTML='<div style="display:flex;align-items:center;gap:8px;"><b style="flex:1;">📄 Für MF dach kopieren</b><button type="button" data-mfk-zu="1" title="Schließen" style="border:none;background:transparent;color:var(--text2);font-size:16px;cursor:pointer;">✕</button></div>'
+    +'<div style="font-size:11px;color:var(--text2);margin-top:2px;overflow-wrap:anywhere;">'+e(name)+'</div>'
+    +teile.map(function(x){
+      return '<div style="margin-top:10px;"><button type="button" data-mfk="'+x[0]+'" style="padding:6px 12px;border-radius:7px;border:1px solid var(--accent);background:var(--accent);color:#fff;font-size:13px;font-weight:700;cursor:pointer;">📋 '+x[1]+' kopieren</button>'
+        +' <span data-mfk-ok="'+x[0]+'" style="font-size:12px;color:var(--text2);">'+(x[0]==='bv'&&bvSchon?'✓ ist kopiert':'')+'</span>'
+        +'<div style="font-size:12px;margin-top:4px;max-height:66px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;">'+e(x[2])+'</div>'
+        +'<div style="font-size:11px;color:var(--text2);margin-top:2px;">'+e(x[3])+'</div></div>';
+    }).join('');
+  k.addEventListener('click',function(ev){
+    const z=ev.target;if(!z||!z.getAttribute)return;
+    if(z.getAttribute('data-mfk-zu')){k.remove();return;}
+    const art=z.getAttribute('data-mfk');if(!art)return;
+    const x=teile.find(function(y){return y[0]===art;});if(!x)return;
+    const fertig=function(){k.querySelectorAll('[data-mfk-ok]').forEach(function(o){o.textContent=o.getAttribute('data-mfk-ok')===art?'✓ ist kopiert':'';});};
+    const anders=function(){if(typeof _rglKopierenAlt==='function')_rglKopierenAlt(x[2],fertig);else showToast('⚠ Kopieren hat nicht geklappt','warning',3500);};
+    try{if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(x[2]).then(fertig,anders);return;}}catch(err){}
+    anders();
+  });
+  document.body.appendChild(k);
+  return k;
+}
 // Der Knopf. wo = 'em' (E-Mail-Fenster, Arbeitskopie _emCurrentTask) oder 'task' (Auftragsfenster, Karte über #taskId).
 async function _mfRepKnopf(wo){
   try{
@@ -29134,6 +29199,7 @@ async function _mfRepKnopf(wo){
     if(w.repAuftrag&&typeof _mfRepRepAuftrag==='function'){try{rep=_mfRepRepAuftrag(task,w,wo)||'';}catch(e){console.warn('[b1233] REP-Auftrag:',e);}}
     showToast('✓ Rep.-Datei geschrieben: '+erg.name+(erg.ersetzt?' (ersetzt)':'')+' · Ordner „'+MFREP_ORDNER+'“'+(kopiert?' · BV in der Zwischenablage':'')
       +(gefuellt.length?' · Karte: '+gefuellt.join(', '):'')+(rep==='neu'?' · 🔧 REP-Auftrag angelegt':(rep==='ergaenzt'?' · 🔧 REP-Auftrag ergänzt':'')),'success',9000);
+    if(typeof _mfRepKopierKasten==='function'){try{_mfRepKopierKasten(w,erg.name,kopiert);}catch(e){console.warn('[Rep.] Kopier-Kästchen:',e);}}
   }catch(e){console.warn('[b1229] Rep. für MF dach:',e);showToast('⚠ Rep.-Datei nicht geschrieben: '+((e&&e.message)||e),'error',8000);}
 }
 
