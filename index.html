@@ -10774,7 +10774,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-17 · #1389'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-17-b1389) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-17 · #1390'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-17-b1390) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -53289,6 +53289,238 @@ function _b659FrageTitel(vorschlag,alt){
   });
 }
 
+// ══ Mail-Auftrag: „🏗 Ein neuer Auftrag“ aus einer E-Mail – Name, Titel und Ablage schlägt PAM vor ══
+// Vorher stand im Fenster der Mailbetreff als Ordnername und der Sammelordner als Ablage. Jetzt baut PAM beides wie das
+// Skript hinter „Senden an“: Ordner „JJJJ.MM.TT_Kostenstelle_Kürzel_Straße Nr_Nachname_Kurztext“, Karte „Kostenstelle -
+// Kürzel-Straße Nr - Nachname - Kurztext“. Gilt nur für Karten mit Mail und erkannter Adresse, sonst bleibt alles wie bisher.
+// ⛔ Wie bei b850/b855: Straße UND Hausnummer müssen passen. Gibt es mehrere Ordner, fragt PAM; der Weg steht vor dem
+// Anlegen immer im Fenster.
+var _MAILAUFTRAG_ZWEIG=/\\(?:01_HV|01_Hausverwaltungen|02_Privat[^\\]*)\\/i;
+function _mailAuftragAngaben(task){
+  if(typeof _mfRepAusKarte!=='function')return null;
+  const alle=(typeof _mfRepFassungen==='function')?_mfRepFassungen(task):[task];
+  const t=alle.find(function(z){return z&&z._aufEinenBlick;})||task||{}, ab=t._aufEinenBlick||{};
+  if(!(ab.absAdr||ab.absender||ab.betreff||t.msEmailSubject||t.emailSender))return null;
+  const d=_mfRepAusKarte(t);
+  const strasse=String(d.objekt||d.strasse||'').split(' · ')[0].replace(/\s+/g,' ').trim(); // ohne „ · 2. OG links“
+  if(!/[a-zäöüß]{3}.*\d/i.test(strasse))return null;
+  let name=_mfRepNachname(d.mieter);
+  if(/^[a-zäöü]+$/.test(name))name=name.charAt(0).toUpperCase()+name.slice(1);
+  // Was im Prüf-Fenster der Rep.-Datei schon berichtigt wurde (oder in MF dach steht), gilt vor dem Mailtext
+  let kurz='';
+  const bv=((Array.isArray(t.notizVerlauf)?t.notizVerlauf:[]).map(function(z){return (z&&typeof z.text==='string')?z.text:'';})
+    .filter(function(x){return (x.indexOf(_MFREP_MARKE)===0||x.indexOf(_MFREP_VERBUNDEN)===0)&&x.indexOf(' · BV: ')>0;}).pop()||'').split(' · BV: ')[1]||'';
+  if(bv.toLowerCase().indexOf(strasse.toLowerCase()+',')===0)kurz=_mfRepKurz(bv.slice(strasse.length+1),'',name);
+  if(!kurz){
+    const betreff=String(ab.betreff||t.msEmailSubject||'').replace(/^(?:\s*(?:AW|WG|RE|FW|FWD)\s*:)+/i,'').replace(/\s+/g,' ').trim();
+    kurz=_mfRepKurz(_mfRepBetreffRest(betreff,strasse),d.schaden,name);
+  }
+  // Die Straße steht schon im Namen – auch „Musterstr. 9“ statt „Musterstraße 9“; leere Anführungszeichen und doppelte Satzzeichen weg
+  const sm=/^(.*?)(?:stra(?:ß|ss)e|str\.?)\s*(\d+\s?[a-z]?)$/i.exec(strasse);
+  if(sm)kurz=kurz.replace(new RegExp(sm[1].trim().replace(/[.*+?^${}()|[\]\\\/]/g,'\\$&')+'\\s*(?:stra(?:ß|ss)e|str\\.?)\\s*'+sm[2]+'(?![0-9a-z])','i'),' ');
+  kurz=kurz.replace(/[„“”"]\s*[„“”"]/g,' ').replace(/\s*[-–]\s*,/g,',').replace(/\s+/g,' ').replace(/^[\s.,;:–-]+|[\s.,;:–-]+$/g,'');
+  if(kurz.length>40)kurz=kurz.slice(0,41).replace(/\s+\S*$/,'').slice(0,40).replace(/[\s.,;:–-]+$/,'');
+  if(name&&kurz.toLowerCase().indexOf(name.toLowerCase())>=0)name='';
+  const roh=String(t.createdAt||'').substring(0,10);
+  const datum=(/^\d{4}-\d{2}-\d{2}$/.test(roh)?roh:_tzHeuteIso()).replace(/-/g,'.');
+  return {strasse:strasse,name:name,kurz:kurz||'Auftrag',datum:datum,kst:'',krz:'',absAdr:d.absAdr||''};
+}
+function _mailAuftragTitel(a,kurz){
+  const haus=(a.krz?a.krz+'-':'')+a.strasse;
+  return [a.kst,haus,a.name,String(kurz||'').trim()].filter(Boolean).join(' - ');
+}
+// Wird der Name zu lang, fällt zuerst der Mieter heraus (im Kartentitel bleibt er), die Straße nie.
+function _mailAuftragOrdner(a,kurz,max){
+  const bau=function(name){
+    return [a.datum,a.kst,a.krz,a.strasse,name,String(kurz||'').trim()].filter(Boolean).join('_')
+      .replace(/[\\/:*?"<>|]/g,'-').replace(/\s+/g,' ').replace(/[. ]+$/,'');
+  };
+  const voll=bau(a.name);
+  return (voll.length>max&&a.name)?bau(''):voll;
+}
+// Kürzel der Verwaltung: aus dem NAS-Weg, sonst von den Karten, an denen dieselbe Firmen-Mailadresse hängt.
+function _mailAuftragKuerzelGelernt(adr){
+  try{
+    const a=String(adr||'').trim(), dom=_abDomain(a);
+    if(!dom||(typeof AB_FREEMAIL!=='undefined'&&AB_FREEMAIL.test(a)))return '';
+    if(typeof _abEigeneDomain==='function'&&_abEigeneDomain()===dom)return '';
+    const zahl={};let alle=0;
+    Object.keys((typeof boards!=='undefined'&&boards)||{}).forEach(function(b){
+      (Array.isArray(boards[b])?boards[b]:[]).forEach(function(t){
+        const k=t?_objKuerzelAusNas(t.nas):'';
+        if(!k)return;
+        const da=(Array.isArray(t.kontakte)?t.kontakte:[]).some(function(x){return x&&_abDomain(String(x.email||'').trim())===dom;})||_abDomain(_abAdr(t.emailSender))===dom;
+        if(da){zahl[k]=(zahl[k]||0)+1;alle++;}
+      });
+    });
+    const best=Object.keys(zahl).sort(function(x,y){return zahl[y]-zahl[x];})[0];
+    return (best&&zahl[best]>=2&&zahl[best]/alle>=0.6)?best:'';
+  }catch(e){console.warn('[Mail-Auftrag] Kürzel:',e);return '';}
+}
+// Ordnername ohne führende Unterstriche und ohne Null vor der Hausnummer
+function _mailAuftragNameFlach(n){return String(n||'').replace(/^[_\s]+/,'').replace(/(^|[^\d])0+(?=\d)/g,'$1');}
+async function _mailAuftragDriveListe(q){
+  const raus=[];let seite='';
+  for(let i=0;i<4;i++){
+    const r=await fetch('https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q+" and mimeType='application/vnd.google-apps.folder' and trashed=false")
+      +'&fields=nextPageToken,files(id,name)&spaces=drive&pageSize=200'+(seite?'&pageToken='+encodeURIComponent(seite):''),{headers:{Authorization:'Bearer '+gdriveToken}});
+    if(!r.ok)break;
+    const j=await r.json();
+    (j.files||[]).forEach(function(f){raus.push(f);});
+    seite=j.nextPageToken||'';
+    if(!seite)break;
+  }
+  return raus;
+}
+// Objektordner zu „Straße Nr“ in Drive: Ordner „Musterweg 9“, „Musterweg 7-13“ oder „Mustersee“ mit Unterordner „7-9“.
+// Rückgabe: passende Ordner, die besten zuerst – {url,nas,name,rang,zahl}. Auftragsordner und Archiv zählen nicht.
+async function _mailAuftragOrdnerSuchen(strasse){
+  const m=/^(.*?)\s*(\d{1,4})\s*([a-zA-Z](?![A-Za-zÄÖÜäöüß]))?/.exec(String(strasse||''));
+  if(!m||!m[1]||typeof gdriveToken==='undefined'||!gdriveToken)return [];
+  const nr=String(+m[2])+(m[3]||'').toLowerCase();
+  const worte=m[1].split(/[\s.\-]+/).map(function(w){
+    const k=w.replace(/(?:stra(?:ß|ss)e|str|weg|platz|allee|gasse|ring|damm|ufer|chaussee)$/i,'');
+    return k.length>=4?k:(k?w:'');
+  }).filter(function(w){return w.length>=4;}).sort(function(x,y){return y.length-x.length;});
+  if(!worte.length)return [];
+  const w0=worte[0], formen=[w0,w0.replace(/ß/g,'ss'),w0.replace(/ä/g,'ae').replace(/ö/g,'oe').replace(/ü/g,'ue').replace(/ß/g,'ss')]
+    .filter(function(x,i,alle){return alle.indexOf(x)===i;});
+  const auftrag=/^(?:(?:19|20)\d{2}[-._]\d{1,2}|\d{2}[-.]\d{2}[-.]\d{2})/; // Datum vorn = Auftragsordner; „11-17“ ist eine Hausnummer
+  const liste=(await _mailAuftragDriveListe('('+formen.map(function(f){return "name contains '"+f.replace(/'/g,"\\'")+"'";}).join(' or ')+')'))
+    .filter(function(f){return !auftrag.test(String(f.name||''));});
+  let treffer=[];
+  // unsicher = hinter der Hausnummer steht noch etwas („Musterweg 9 Balkon Muster“): nie von allein nehmen, nur zur Auswahl
+  const dazu=function(f,nummern,unsicher){
+    const genau=!unsicher&&nummern.indexOf(nr)>=0;
+    if(genau||nummern.indexOf(nr)>=0||nummern.indexOf(nr.replace(/[a-z]$/,''))>=0)treffer.push({id:f.id,name:f.name,rang:genau?0:1,zahl:nummern.length});
+  };
+  // Der Ordner muss mit der Straße ANFANGEN („Mustersee 7-9“ für „Am Mustersee 7“); „Fotos … Mustersee 7“ ist kein Objektordner
+  const strN=_b1232Norm(m[1]), nurStr=[];
+  const istStr=function(x){return !!x&&(x===strN||(' '+strN).slice(-x.length-1)===' '+x);};
+  liste.forEach(function(f){
+    const n=_mailAuftragNameFlach(f.name);
+    if(/\d/.test(n)){
+      const i=n.search(/\d/), rest=n.slice(i);
+      if(istStr(_b1232Norm(n.slice(0,i).replace(/[\s,._-]+$/,''))))dazu(f,_b1232Nummern(rest),/[a-zäöüß]{3}/i.test(rest.replace(/\b(?:und|bis)\b/gi,' ')));
+    }else{
+      if(istStr(_b1232Norm(n)))nurStr.push(f);
+    }
+  });
+  await Promise.all(nurStr.slice(0,8).map(async function(f){
+    (await _mailAuftragDriveListe("'"+f.id+"' in parents")).forEach(function(k){
+      const n=_mailAuftragNameFlach(k.name);
+      if(/^\d/.test(n)&&!auftrag.test(n)&&!/^(?:19|20)\d\d(?!\d)/.test(n))dazu({id:k.id,name:f.name+' '+k.name},_b1232Nummern(n),/[a-zäöüß]{3}/i.test(n.replace(/\b(?:und|bis)\b/gi,' ')));
+    });
+  }));
+  treffer=treffer.sort(function(a,b){return a.rang-b.rang||a.zahl-b.zahl;}).slice(0,12);
+  await Promise.all(treffer.map(async function(x){x.nas=await _objImpNasAusDrive(x.id);}));
+  treffer=treffer.filter(function(x){
+    const z=_MAILAUFTRAG_ZWEIG.exec(x.nas||'');
+    if(!z)return false;
+    return !x.nas.slice(z.index+z[0].length).split('\\').some(function(s){return /^[_\s]*archiv/i.test(s)||auftrag.test(s)||/^(?:19|20)\d\d$/.test(s);});
+  });
+  // Liegt ein gleich guter Treffer in einem anderen, zählt der innere
+  treffer=treffer.filter(function(x){return !treffer.some(function(y){return y!==x&&y.rang<=x.rang&&y.zahl<=x.zahl&&y.nas.indexOf(x.nas+'\\')===0;});});
+  return treffer.map(function(x){return {url:'https://drive.google.com/drive/folders/'+x.id,nas:x.nas,name:x.name,rang:x.rang,zahl:x.zahl};});
+}
+function _mailAuftragWeg(nas){
+  const z=_MAILAUFTRAG_ZWEIG.exec(nas||'');
+  return z?nas.slice(z.index+z[0].length).split('\\').join(' › '):'';
+}
+function _mailAuftragOrdnerFragen(strasse,liste){
+  return new Promise(function(resolve){
+    const alt=document.getElementById('_mailAuftragFrage');if(alt)alt.remove();
+    const ov=document.createElement('div');
+    ov.id='_mailAuftragFrage';
+    ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:100002;display:flex;align-items:center;justify-content:center;padding:16px;';
+    ov.innerHTML='<div style="background:var(--bg2);border:1px solid var(--border);border-radius:12px;padding:20px 24px;min-width:340px;max-width:560px;box-shadow:0 8px 32px rgba(0,0,0,.5);">'
+      +'<div style="font-size:14px;font-weight:700;color:var(--text);">📂 Welcher Ordner gehört zu „'+esc(strasse)+'“?</div>'
+      +'<div style="font-size:12px;color:var(--text2);margin:6px 0 10px;line-height:1.5;">PAM ist sich nicht sicher. Der neue Auftrag kommt in den Ordner, den du anklickst.</div>'
+      +liste.slice(0,6).map(function(x,i){return '<button data-mailauftrag="'+i+'" style="display:block;width:100%;text-align:left;padding:9px 12px;margin-top:6px;border-radius:8px;border:1px solid var(--border);background:var(--bg3);color:var(--text);font-size:13px;cursor:pointer;">📁 '+esc(_mailAuftragWeg(x.nas))+'</button>';}).join('')
+      +'<div style="display:flex;justify-content:flex-end;margin-top:14px;"><button data-mailauftrag="keiner" style="padding:7px 16px;border-radius:7px;border:1px solid var(--border);background:var(--bg3);color:var(--text2);font-size:13px;cursor:pointer;">Keiner davon</button></div></div>';
+    document.body.appendChild(ov);
+    ov.addEventListener('click',function(ev){
+      const b=(ev.target&&ev.target.closest)?ev.target.closest('[data-mailauftrag]'):null;
+      if(!b&&ev.target!==ov)return;
+      try{ov.remove();}catch(e){}
+      resolve(b?(liste[+b.getAttribute('data-mailauftrag')]||null):null);
+    });
+  });
+}
+// Kostenstelle vor dem Anlegen aus MF dach holen (dieselbe Rückfrage wie beim Öffnen der Karte).
+async function _mailAuftragKostenstelle(task){
+  const wo=_mfRepKartenfensterOffen(task)?'task':'em';
+  const nummer=function(s){return String(s||'').split(',').map(function(x){return x.trim();}).find(function(x){return /^\d{4,8}$/.test(x);})||'';};
+  const w=_mfRueckKartenwerte(task,wo);
+  if(w.kst||!_mfRueckBvs(task).length)return nummer(w.kst);
+  const r=_mfRueckTreffer(task,await _mfRepNachsehen());
+  const v=r?_mfRueckVorschlag(w,r):null;
+  if(!v||!v.kst||!(await _mfRueckFragen(r,v)))return '';
+  _mfRueckUebernehmen(task,v,wo);
+  return nummer(v.kst);
+}
+function _mailAuftragKarteMitKst(task,kst){
+  if(!kst)return null;
+  let raus=null;
+  Object.keys((typeof boards!=='undefined'&&boards)||{}).forEach(function(b){
+    if(b.charAt(0)==='_')return;
+    (Array.isArray(boards[b])?boards[b]:[]).forEach(function(t){
+      if(!raus&&t&&t.id!==task.id&&(Array.isArray(t.tags)?t.tags:[]).some(function(x){return String(x||'').trim()===kst;}))raus=t;
+    });
+  });
+  return raus;
+}
+function _mailAuftragSchonText(task,kst){
+  const schon=_mailAuftragKarteMitKst(task,kst);
+  return schon?'⚠ Zur Kostenstelle '+kst+' gibt es schon die Karte „'+String(schon.title||'').trim()+'“. Dann lieber abbrechen und „📋 Teil eines vorhandenen Auftrags“ nehmen.':'';
+}
+// Alles zusammen. null = keine Mail-Karte mit Adresse, dann läuft das Anlegen wie bisher.
+async function _mailAuftragVorbereiten(task,objZiel){
+  const a=_mailAuftragAngaben(task);
+  if(!a)return null;
+  try{a.kst=await _mailAuftragKostenstelle(task);}catch(e){console.warn('[Mail-Auftrag] Kostenstelle:',e);}
+  const hinweise=[];
+  let url='',nas='';
+  const krz=_mailAuftragKuerzelGelernt(a.absAdr);
+  if(objZiel&&objZiel.parentUrl){
+    url=objZiel.parentUrl;nas=(objZiel.obj&&objZiel.obj.nas)||'';
+  }else{
+    let wahl=null;
+    try{
+      showToast('🔎 Objektordner wird gesucht…','info',3000);
+      let liste=await _mailAuftragOrdnerSuchen(a.strasse);
+      if(krz&&liste.some(function(x){return _objKuerzelAusNas(x.nas)===krz;}))liste=liste.filter(function(x){return _objKuerzelAusNas(x.nas)===krz;});
+      const beste=liste.filter(function(x){return x.rang===liste[0].rang&&x.zahl===liste[0].zahl;});
+      const sicher=beste.length===1&&beste[0].rang===0&&(!krz||_objKuerzelAusNas(beste[0].nas)===krz);
+      wahl=sicher?beste[0]:(liste.length?await _mailAuftragOrdnerFragen(a.strasse,liste):null);
+      if(wahl&&wahl.zahl>1){
+        const haus=await _b1232HausOrdner(task,{obj:{id:'',title:_mailAuftragNameFlach(wahl.name),nas:wahl.nas},parentUrl:wahl.url});
+        if(haus)wahl={url:haus.url,nas:haus.nas};
+      }
+    }catch(e){console.warn('[Mail-Auftrag] Objektordner:',e);}
+    if(wahl){url=wahl.url;nas=wahl.nas;}
+  }
+  a.krz=_objKuerzelAusNas(nas)||krz;
+  if(url&&_mailAuftragWeg(nas))hinweise.push({gut:true,text:'📍 Ablage: '+_mailAuftragWeg(nas)});
+  if(!url)hinweise.push({text:'⚠ Kein Objektordner gefunden – bitte unten über 📂 den richtigen Ordner wählen.'});
+  const schon=_mailAuftragSchonText(task,a.kst);
+  if(schon)hinweise.push({text:schon});
+  const max=Math.min(100,_b652MaxOrdnerLaenge(nas));
+  const pruefen=function(k){const roh=_mailAuftragOrdner(a,k,max);return {roh:roh,name:roh.substring(0,max),max:max,zuViel:Math.max(0,roh.length-max)};};
+  let kurz=a.kurz;
+  while(pruefen(kurz).zuViel&&/\s/.test(kurz))kurz=kurz.replace(/\s+\S*$/,'');
+  // Fehlt die Kostenstelle, hat das Fenster ein Feld dafür: PAM holt sie nur alle 15 Minuten aus MF dach
+  const raus={url:url,nas:nas,eingetippt:'',km:{kurz:kurz,hinweise:hinweise,betreff:'',pruefen:pruefen,kstFeld:!a.kst,
+    setzeKst:function(x){
+      const k=String(x||'').replace(/\s+/g,'');
+      a.kst=raus.eingetippt=/^\d{4,8}$/.test(k)?k:'';
+      return a.kst?_mailAuftragSchonText(task,a.kst):(k?'⚠ Die Kostenstelle besteht nur aus Ziffern, z. B. 261234.':'');
+    },
+    bauOrdner:function(k){return pruefen(k).name.replace(/[. ]+$/,'');},
+    bauTitel:function(k){return _mailAuftragTitel(a,k);}}};
+  return raus;
+}
+
 async function _pamTaskZuAuftrag(task,vonBoard){
   if(!gdriveToken){showToast('⚠ Bitte zuerst mit Google Drive verbinden (☁️ oben rechts)','error',6000);return;}
   if(!task){showToast('Kein Task gefunden','error');return;}
@@ -53327,9 +53559,12 @@ async function _pamTaskZuAuftrag(task,vonBoard){
       if(_haus)_objZiel={obj:Object.assign({},_objZiel.obj,{nas:_haus.nas||_objZiel.obj.nas||''}),parentUrl:_haus.url};
     }catch(e){console.warn('[b1232] Hausordner:',e);}
   }
-  const _startEltern=(_objZiel&&_objZiel.parentUrl)?_objZiel.parentUrl:DEFAULT_FOLDER_BAUSTELLE;
+  // Mail-Auftrag: Mail-Karte mit Adresse – Name, Titel und Ablage sind vorbereitet (null = alles wie bisher)
+  let _ma=null;
+  if(typeof _mailAuftragVorbereiten==='function'){try{_ma=await _mailAuftragVorbereiten(task,_objZiel);}catch(e){console.warn('[Mail-Auftrag] Vorschlag:',e);}}
+  const _startEltern=(_objZiel&&_objZiel.parentUrl)?_objZiel.parentUrl:((_ma&&_ma.url)||DEFAULT_FOLDER_BAUSTELLE);
   const _startName=(_objZiel&&_objZiel.parentUrl)?_b652OrdnerVorschlag(task,_objZiel.obj):titel;
-  const _nasBasis=(_objZiel&&_objZiel.parentUrl&&_objZiel.obj)?(_objZiel.obj.nas||''):'';
+  let _nasBasis=(_objZiel&&_objZiel.parentUrl&&_objZiel.obj)?(_objZiel.obj.nas||''):((_ma&&_ma.nas)||'');
   if(_objZiel&&!_objZiel.parentUrl)showToast('ℹ Objektordner nicht gefunden – bitte Ablageort prüfen','info',6000);
   // ── b659: Erbstücke nachziehen, dann den Titel vorschlagen ──────────────────
   // ⛔ Steht bewusst NACH _startName. Der Ordnername hängt damit weiter am Kurztext
@@ -53373,7 +53608,7 @@ async function _pamTaskZuAuftrag(task,vonBoard){
   const _kmObj=(_objZiel&&_objZiel.obj)?_objZiel.obj:null;
   // b971: `pruefen` und `betreff` kamen dazu – der Dialog sperrt damit den
   // Anlegen-Knopf, statt still zu kürzen, und bietet den Mailbetreff an.
-  const _km=_kmObj?{
+  const _km=(_ma&&_ma.km)?_ma.km:_kmObj?{
     kurz:_b652KurzAusTitel(task,_kmObj),
     bauOrdner:function(k){return _b652OrdnerAusKurz(k,task,_kmObj);},
     bauTitel :function(k){return _objAuftragTitel(_kmObj,k);},
@@ -53382,13 +53617,18 @@ async function _pamTaskZuAuftrag(task,vonBoard){
   }:null;
   const name=await _promptFolderName(_startName,_startEltern,_nasBasis,_km);
   if(!name)return;
+  if(_ma&&_ma.eingetippt){try{_mfRueckUebernehmen(task,{kst:_ma.eingetippt},_mfRepKartenfensterOffen(task)?'task':'em');}catch(e){console.warn('[Mail-Auftrag] Kostenstelle merken:',e);}}
   // b668: den im Dialog mitgebauten Titel übernehmen – das ist der eigentliche Fix.
   if(_km&&_fnpLastTitel&&_fnpLastTitel!==(task.title||'')){
     task.title=_fnpLastTitel;
     try{_b659FeldNachziehen(task.id,'taskTitleInput',_fnpLastTitel);}catch(e){console.warn('[b668] Titel nachziehen:',e);}
+    // Mail-Auftrag: auch in die Arbeitskopie des E-Mail-Fensters und die frisch gespeicherte Karte, sonst kommt der alte Titel zurück
+    if(_ma)_mfRepFassungen(task).forEach(function(z){z.title=_fnpLastTitel;});
   }
   const zielFid=_extractFolderIdFromUrl(_fnpLastParentUrl||'')||_extractFolderIdFromUrl(_startEltern);
   if(!zielFid){showToast('⚠ Kein gültiger Ablageordner gewählt','error',5000);return;}
+  // Mail-Auftrag: im Fenster einen anderen Ordner gewählt → der NAS-Pfad gehört zu DIESEM Ordner
+  if(_ma&&zielFid!==_extractFolderIdFromUrl(_startEltern))_nasBasis=await _objImpNasAusDrive(zielFid);
 
   showToast('📁 Auftragsordner wird angelegt…','info',6000);
   let urls;
@@ -53850,6 +54090,12 @@ function _promptFolderName(suggested,parentUrl,nasBasis,kurzModus){
     const vorschau=kmAn
       ?'<div id="_fnpVorschau" style="font-size:11px;color:var(--text2);margin-top:7px;line-height:1.6;padding:6px 9px;border-radius:6px;background:var(--bg3);"></div>'
        +'<div id="_fnpBetreff" style="font-size:11px;color:var(--text2);margin-top:5px;line-height:1.5;"></div>'
+       // Mail-Auftrag: Feld für die Kostenstelle, solange PAM sie noch nicht kennt
+       +(kurzModus.kstFeld?'<div style="font-size:12px;color:var(--text2);margin:12px 0 6px;">Kostenstelle aus MF dach – hier eintippen (von selbst kommt sie bis zu 15 Minuten nach dem Speichern):</div>'
+         +'<input id="_fnpKst" type="text" inputmode="numeric" autocomplete="off" placeholder="z. B. 261234" style="width:150px;box-sizing:border-box;padding:7px 10px;border-radius:7px;border:1px solid var(--border);background:var(--bg3);color:var(--text);font-size:13px;">'
+         +'<div id="_fnpKstInfo" style="display:none;font-size:12px;margin-top:7px;padding:6px 9px;border-radius:6px;line-height:1.45;background:#FEF5E7;color:#7A4A00;border:1px solid #F5D79E;"></div>':'')
+       // Mail-Auftrag: Hinweise zum Vorschlag (gefundener Objektordner, schon vorhandene Karte)
+       +(Array.isArray(kurzModus.hinweise)?kurzModus.hinweise:[]).map(function(h){return '<div style="font-size:12px;margin-top:7px;padding:6px 9px;border-radius:6px;line-height:1.45;'+(h.gut?'background:#EAF7EE;color:#1E6B3A;border:1px solid #B7E4C7;':'background:#FEF5E7;color:#7A4A00;border:1px solid #F5D79E;')+'">'+esc(h.text)+'</div>';}).join('')
       :'';
     box.innerHTML='<div style="font-size:14px;font-weight:700;color:var(--text);margin-bottom:10px;">'+kopf+'</div>'
       +'<div style="font-size:12px;color:var(--text2);margin-bottom:6px;">'+label+'</div>'
@@ -53917,6 +54163,15 @@ function _promptFolderName(suggested,parentUrl,nasBasis,kurzModus){
         _fnpOkStand(_fnpZuViel===0,_fnpZuViel+' Zeichen zu viel');
       };
       inp.addEventListener('input',_vorUpd);_vorUpd();
+      const _kstEl=kurzModus.kstFeld?document.getElementById('_fnpKst'):null;
+      if(_kstEl){
+        _kstEl.addEventListener('input',function(){
+          const txt=kurzModus.setzeKst(_kstEl.value), info=document.getElementById('_fnpKstInfo');
+          if(info){info.textContent=txt;info.style.display=txt?'block':'none';}
+          inp.dispatchEvent(new Event('input'));
+        });
+        _kstEl.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();inp.focus();}else if(e.key==='Escape')_done(null);});
+      }
       // b971: Kommt die Karte aus einer E-Mail, steht im Betreff oft schon der
       // bessere Kurztext. Nur ANGEBOTEN, nie gesetzt – „AW: WG: Ihre Anfrage" wäre
       // ein schlechter Ordnername, und die Entscheidung gehört dem Menschen.
