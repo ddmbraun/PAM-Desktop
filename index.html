@@ -226,6 +226,7 @@ async function _ezProcess(info,fid,zone){
 let _ezErrorTimer=null;
 function _ezReset(){let z=document.getElementById('emailDropZone');let msgEl=document.getElementById('emailDropZoneMsg');if(z)z.className='email-drop-zone';if(msgEl)msgEl.textContent='📧 E-Mail / PDF hier hineinziehen  →  direkt in Google Drive';}
 function _ezMsg(z,cls,msg){
+  if(typeof _nbKlartext==='function')msg=_nbKlartext(msg);
   // b559: Die alte Board-Drop-Zone gibt es nicht mehr – ohne sie verschwanden ALLE
   // Meldungen dieses Pfades spurlos (u. a. „Bitte zuerst den E-Mail-Ablageordner
   // eintragen"). Jetzt weichen sie auf die normale Hinweis-Blase aus.
@@ -10774,7 +10775,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-18 · #1393'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-18-b1393) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-18 · #1394'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-18-b1394) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -10954,26 +10955,44 @@ async function _nbFotoDateienAblegen(dateien){
 // der Kerndateien. Läuft automatisch 10 s nach jedem Drive-Load – und tut
 // NICHTS, wenn es keine Notbetriebs-Reste gibt.
 var _nbRueckkehrLief=false;
+// Bilder-Ordner einer Karte (das Feld unter „Ordner & Links“) als Drive-Kennung, '' wenn keiner eingetragen ist
+function _nbBilderOrdnerId(t){
+  try{return (t&&typeof _extractFolderIdFromUrl==='function')?(_extractFolderIdFromUrl(t.gdrive||'')||''):'';}catch(e){return '';}
+}
+// Eine Drive-Datei von einem Ordner in einen anderen hängen; true nur, wenn Drive es bestätigt
+async function _nbFotoVerschieben(dateiId,vonId,nachId){
+  try{
+    if(!dateiId||!vonId||!nachId)return false;
+    const r=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(dateiId)+'?addParents='+encodeURIComponent(nachId)+'&removeParents='+encodeURIComponent(vonId)+'&fields=id',{method:'PATCH',headers:{Authorization:'Bearer '+gdriveToken}});
+    return !!(r&&r.ok);
+  }catch(e){return false;}
+}
 async function _nbRueckkehrLauf(){
   if(typeof PAM_NOTBETRIEB!=='undefined'&&PAM_NOTBETRIEB)return; // nur im Normalbetrieb
   if(_nbRueckkehrLief)return;
   if(typeof gdriveTokenValid!=='function'||!gdriveTokenValid())return;
   const offene=[];
   try{
-    Object.keys(typeof boards==='object'&&boards?boards:{}).forEach(function(bn){
-      (Array.isArray(boards[bn])?boards[bn]:[]).forEach(function(t){
+    // Auch das Archiv durchgehen: eine im Notbetrieb archivierte Karte behielte sonst ihre Pseudo-Kennung.
+    const _rkListen=[];
+    Object.keys(typeof boards==='object'&&boards?boards:{}).forEach(function(bn){_rkListen.push(boards[bn]);});
+    if(typeof archivedTasks!=='undefined'&&Array.isArray(archivedTasks))_rkListen.push(archivedTasks);
+    _rkListen.forEach(function(liste){
+      (Array.isArray(liste)?liste:[]).forEach(function(t){
         (t&&t.fotos?t.fotos:[]).forEach(function(f){
-          if(f&&(String(f.driveId||'').indexOf('nb:')===0||f.nbOffline))offene.push(f);
+          if(f&&(String(f.driveId||'').indexOf('nb:')===0||f.nbOffline))offene.push({f:f,t:t});
         });
       });
     });
   }catch(e){}
   _nbRueckkehrLief=true;
-  let verknuepft=0,wartet=0;
+  let verknuepft=0,wartet=0,verschoben=0;
+  const liegenGeblieben=[];
   if(offene.length){
     showToast('🔌 Notbetrieb-Nacharbeit: '+offene.length+' Foto(s) werden mit Drive verknüpft…','info',5000);
     const ordnerIds={};
-    for(const f of offene){
+    for(const o of offene){
+      const f=o.f;
       try{
         const ordnerName=String(f.nbOrdner||'').split('/').filter(function(x){return x;}).pop()||'_Notbetrieb-Eingang';
         let fid=ordnerIds[ordnerName];
@@ -10992,12 +11011,25 @@ async function _nbRueckkehrLauf(){
           f.driveId=d2.files[0].id;
           delete f.nbOffline;delete f.nbOrdner;
           verknuepft++;
+          // Lag das Foto nur im Sammelordner, kommt es jetzt in den Bilder-Ordner seiner Karte.
+          // Ohne Bilder-Ordner (oder wenn das Schieben nicht geht) bleibt es liegen und wird genannt.
+          if(ordnerName==='_Notbetrieb-Eingang'){
+            const ziel=_nbBilderOrdnerId(o.t);
+            if(ziel&&ziel!==fid&&await _nbFotoVerschieben(f.driveId,fid,ziel))verschoben++;
+            else{
+              const titel=String((o.t&&o.t.title)||'Karte ohne Titel');
+              if(liegenGeblieben.indexOf(titel)<0)liegenGeblieben.push(titel);
+            }
+          }
         }else{wartet++;}
       }catch(e){wartet++;}
     }
     if(verknuepft){
       try{scheduleSave();}catch(e){}
-      showToast('✓ '+verknuepft+' Notbetriebs-Foto(s) mit Drive verknüpft','success',6000);
+      showToast('✓ '+verknuepft+' Notbetriebs-Foto(s) mit Drive verknüpft'+(verschoben?' – '+verschoben+' davon in den Bilder-Ordner der Karte geschoben':''),'success',6000);
+    }
+    if(liegenGeblieben.length){
+      showToast('📂 Notbetriebs-Fotos liegen weiter im Sammelordner „_Notbetrieb-Eingang“ (kein Bilder-Ordner an der Karte oder Schieben ging nicht): '+liegenGeblieben.join(', '),'info',15000);
     }
     if(wartet){
       showToast('⏳ '+wartet+' Foto(s) noch nicht in Drive gefunden – Google lädt vielleicht noch hoch. Läuft „Drive für Desktop" am Büro-PC? Nächster Versuch beim nächsten Start.','info',9000);
@@ -11062,6 +11094,24 @@ async function _nbBeenden(){
   try{await _nbSaveWorkboard();}catch(e){}
   try{await _ztlSync();}catch(e){}
   showToast('✓ Alles auf diesem PC gespeichert. Dieses Fenster jetzt schließen. Wenn das Internet zurück ist: das normale PAM öffnen – Google lädt alles von selbst hoch.','success',15000);
+}
+// – Klartext im Notbetrieb –
+// Ohne Internet kann sich PAM nirgends anmelden. Meldungen, die trotzdem zum Verbinden mit
+// Google Drive, Gmail oder Outlook auffordern, führen in die Irre. Sie werden an EINER Stelle
+// umgeschrieben (die Hinweis-Blase ruft _nbKlartext); im Normalbetrieb bleibt jeder Text, wie er ist.
+function _nbBrauchtInternet(was){
+  showToast('🔌 '+(was?'„'+was+'“ braucht':'Das braucht')+' Internet – im Notbetrieb nicht möglich.','info',6000);
+}
+function _nbKlartext(msg){
+  try{
+    if(typeof PAM_NOTBETRIEB==='undefined'||!PAM_NOTBETRIEB||typeof msg!=='string')return msg;
+    if(msg.indexOf('🔌')===0)return msg;
+    if(/PDF nur auf dem Gerät/.test(msg))return '🔌 Notbetrieb: Das PDF liegt nur auf diesem PC (Download). Nach dem Ausfall das PDF im Formular noch einmal erstellen – dann liegt es auch im Ordner der Karte.';
+    const dienst='(?:Google[ -]?Drive|Drive|Gmail|Outlook)';
+    if(new RegExp('(?:zuerst|bitte)[^.!]{0,40}'+dienst+'[^.!]{0,30}(?:verbinden|anmelden)','i').test(msg))return '🔌 Das braucht Internet – im Notbetrieb nicht möglich.';
+    if(new RegExp(dienst+'[^.!–]{0,25}nicht verbunden','i').test(msg))return '🔌 Notbetrieb – das braucht Internet. ('+msg+')';
+    return msg;
+  }catch(e){return msg;}
 }
 if(PAM_NOTBETRIEB&&typeof document!=='undefined'){
   document.addEventListener('DOMContentLoaded',function(){_nbInit();});
@@ -15546,6 +15596,7 @@ function formatBytes(b){if(!b&&b!==0)return '–';b=Number(b);if(isNaN(b))return
 
 // ── TOAST-NACHRICHTEN ──
 function showToast(msg, type='info', duration=3000){
+  if(typeof _nbKlartext==='function')msg=_nbKlartext(msg);
   let el=document.getElementById('_globalToast');
   if(!el){
     el=document.createElement('div');
@@ -16809,6 +16860,7 @@ function gdriveCreateNew() {
 }
 
 function gdriveConnectFromBar() {
+  if (typeof PAM_NOTBETRIEB !== 'undefined' && PAM_NOTBETRIEB) { _nbBrauchtInternet('Google Drive'); return; }
   // ── Token fehlt oder abgelaufen → sofort Redirect ──
   const tokenOk = gdriveToken && Date.now() < gdriveTokenExpires - 5000;
   if (!tokenOk) {
@@ -42082,6 +42134,7 @@ function _gmVerbindungWiederherstellen(){
   }catch(e){ _gmRestoreLief=false; }
 }
 function gmailConnect(){
+  if(typeof PAM_NOTBETRIEB!=='undefined'&&PAM_NOTBETRIEB){_nbBrauchtInternet('Gmail');return;}
   if(gmailToken){
     gmailToken=null;gmailUserEmail=null;
     try{localStorage.removeItem('pam_gmail_token_v1');}catch(e){}
@@ -43111,6 +43164,7 @@ async function _msRenewViaCloud(slot,silent){
 }
 
 async function msConnect(){
+  if(typeof PAM_NOTBETRIEB!=='undefined'&&PAM_NOTBETRIEB){_nbBrauchtInternet('Outlook');return;}
   if(msToken||_msHasStoredAccount('1')){
     // Abmelden – nur PAM-seitig (Tokens verwerfen, Microsoft-Browser-Session bleibt)
     msToken=null;msUserEmail=null;
@@ -43145,6 +43199,7 @@ async function _msRefreshToken(){
 
 // ── Zweites Outlook-Konto (f.braun@ddmbraun.de) ──────────────────
 async function msConnect2(){
+  if(typeof PAM_NOTBETRIEB!=='undefined'&&PAM_NOTBETRIEB){_nbBrauchtInternet('Outlook');return;}
   if(msToken2||_msHasStoredAccount('2')){
     // Abmelden (nur Slot 2 leeren, Slot 1 bleibt)
     msToken2=null;msUserEmail2=null;
@@ -58942,7 +58997,7 @@ function _adrBookOpenPicker(mode){
   _objIdxBuild();
   _adrBookLoad().then(function(){_adrRenderRolleFilter();_adrRenderPickerList('');}).catch(function(e){
     const L=document.getElementById('adr-list');
-    if(L)L.innerHTML='<div style="padding:12px;color:var(--text2,#6b7280);font-size:12px;">'+(e.message==='NO_TOKEN'?'Bitte Google Drive verbinden.':'Fehler: '+e.message)+'</div>';
+    if(L)L.innerHTML='<div style="padding:12px;color:var(--text2,#6b7280);font-size:12px;">'+(e.message==='NO_TOKEN'?_nbKlartext('Bitte Google Drive verbinden.'):'Fehler: '+e.message)+'</div>';
   });
 }
 
@@ -59901,7 +59956,7 @@ function _gmAktePick(){
   overlay.addEventListener('click',function(e){if(e.target===overlay)overlay.remove();});
   _gmAkteBookLoad().then(function(book){ _gmAkteRenderList(book,akte); }).catch(function(e){
     const L=document.getElementById('gmakte-list');
-    if(L)L.innerHTML='<div style="padding:12px;color:var(--text2,#6b7280);font-size:12px;">'+(e.message==='NO_TOKEN'?'Bitte Google Drive verbinden.':'Fehler: '+e.message)+'</div>';
+    if(L)L.innerHTML='<div style="padding:12px;color:var(--text2,#6b7280);font-size:12px;">'+(e.message==='NO_TOKEN'?_nbKlartext('Bitte Google Drive verbinden.'):'Fehler: '+e.message)+'</div>';
   });
 }
 
