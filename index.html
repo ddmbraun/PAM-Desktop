@@ -10775,7 +10775,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-21 · #1409'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-21-b1409) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-22 · #1410'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-22-b1410) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -48553,9 +48553,58 @@ async function _abAnhangText(fileId){
     return e.ok?(await e.text()):'';
   }catch(err){console.warn('[b969] Anhang lesen:',err&&err.message);return '';}
   finally{
-    if(kopieId){try{await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(kopieId),
-      {method:'DELETE',headers:{Authorization:'Bearer '+gdriveToken}});}catch(e2){console.warn('[b969] Textkopie aufräumen:',e2&&e2.message);}}
+    /* Google kann das Löschen ablehnen, ohne dass fetch einen Fehler wirft – deshalb nachsehen
+       und einmal wiederholen. 404 heißt: schon weg. Was trotzdem bleibt, holt _abTextkopienAufraeumen. */
+    for(let v=0;kopieId&&v<2;v++){
+      let grund='';
+      try{
+        const w=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(kopieId),
+          {method:'DELETE',headers:{Authorization:'Bearer '+gdriveToken}});
+        if(w.ok||w.status===404)break;
+        grund='HTTP '+w.status;
+      }catch(e2){grund=(e2&&e2.message)||'Netz';}
+      console.warn('[Textkopie] Textkopie löschen, Versuch '+(v+1)+':',grund);
+      if(v===0)await new Promise(f=>setTimeout(f,1500));
+    }
   }
+}
+/* Liegen gebliebene Textkopien wegräumen. Das Umwandeln dauert bei großen PDFs etliche Sekunden;
+   wird PAM in dieser Zeit geschlossen, läuft das finally oben nie. Einmal am Tag, still, in den
+   Drive-Papierkorb (nicht endgültig).
+   ⛔ Nur was GENAU so heißt, wie PAM es nennt, ein Google-Dokument ist und älter als eine Stunde –
+   eine jüngere Kopie kann gerade von einem anderen Fenster gelesen werden. */
+const AB_TK_NAME=/^_pam_textkopie_\d{13}$/;
+const AB_TK_MIN_ALTER=3600000;
+const AB_TK_MERKER='pam_textkopien_geraeumt';
+function _abTextkopieIstRest(f,jetzt){
+  if(!f||!f.id||f.mimeType!=='application/vnd.google-apps.document'||!AB_TK_NAME.test(String(f.name||'')))return false;
+  const alter=jetzt-Date.parse(f.createdTime||'');
+  return alter>AB_TK_MIN_ALTER;   // ohne lesbares Datum ist das NaN, also falsch
+}
+async function _abTextkopienAufraeumen(){
+  if(typeof PAM_NOTBETRIEB!=='undefined'&&PAM_NOTBETRIEB)return null;
+  if(typeof gdriveToken==='undefined'||!gdriveToken||(typeof gdriveTokenValid==='function'&&!gdriveTokenValid()))return null;
+  const heute=_tzHeuteIso();
+  try{
+    if(localStorage.getItem(AB_TK_MERKER)===heute)return null;
+    localStorage.setItem(AB_TK_MERKER,heute);   // vorher merken: auch nach einem Fehler erst morgen wieder
+  }catch(e){return null;}
+  let weg=0;
+  try{
+    const q="name contains '_pam_textkopie_' and mimeType='application/vnd.google-apps.document' and 'me' in owners and trashed=false";
+    const r=await fetch('https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)+'&fields=files(id,name,mimeType,createdTime)&pageSize=100',
+      {headers:{Authorization:'Bearer '+gdriveToken}});
+    if(!r.ok){console.warn('[Textkopie] Textkopien suchen: HTTP',r.status);return 0;}
+    const j=await r.json(),jetzt=Date.now();
+    for(const f of (j&&j.files)||[]){
+      if(!_abTextkopieIstRest(f,jetzt))continue;
+      const w=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(f.id)+'?fields=id',{
+        method:'PATCH',headers:{Authorization:'Bearer '+gdriveToken,'Content-Type':'application/json'},body:JSON.stringify({trashed:true})});
+      if(w.ok)weg++;else console.warn('[Textkopie] Textkopie in den Papierkorb: HTTP',w.status);
+    }
+    if(weg)console.log('[Textkopie] Liegen gebliebene Textkopien im Papierkorb:',weg);
+  }catch(e){console.warn('[Textkopie] Textkopien aufräumen:',e&&e.message);}
+  return weg;
 }
 /* Ab diesen Zeilen ist in einem Angebot oder Auftrag nur noch Kleingedrucktes. */
 const AB_ANH_ABBRUCH=[
@@ -59748,6 +59797,8 @@ function _gmWachtStart(){
   }, 10000);
 }
 if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', _gmWachtStart); } else { _gmWachtStart(); }
+// Übrige Textkopien wegräumen – erst nach dem Start-Trubel, dann alle 10 Min. nachsehen (läuft höchstens einmal am Tag)
+setTimeout(function(){ _abTextkopienAufraeumen(); setInterval(_abTextkopienAufraeumen, 600000); }, 120000);
 
 
 // „Objekt – Sache". Fehlt eines von beiden, steht das andere allein.
