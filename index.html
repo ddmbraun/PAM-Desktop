@@ -10809,7 +10809,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-29 · #1416'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-29-b1416) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-29 · #1418'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-29-b1418) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -11493,6 +11493,7 @@ let _colSort = {}; // { [status]: {field:'title'|'tags'|'hv', dir:1|-1} }
 
   let _mdDrag=false,_mdOx=0,_mdOy=0;
   let _mdResize=false,_mdRSX=0,_mdRSY=0,_mdRW=0,_mdRH=0;
+  let _mdSX=0,_mdSY=0,_mdBewegt=false; // ein bloßer Klick ist kein Verschieben
 
   function _mb(){return document.getElementById('taskModalBox');}
 
@@ -11515,11 +11516,10 @@ let _colSort = {}; // { [status]: {field:'title'|'tags'|'hv', dir:1|-1} }
     box.style.height=h+'px';
     box.style.zoom=''; // alten Zoom-Wert löschen
     if(d.left!=null&&d.top!=null){
-      // Gespeicherte Position: mit der gemeinsamen Zieh-Klammer ins Bild holen (b891) –
-      // gleicher Mindest-Rest wie beim Ziehen, statt eigener kleinerer Grenzen.
-      const p=_pamZugKlammer(d.left,d.top);
-      box.style.left=p.x+'px';
-      box.style.top=p.y+'px';
+      // Gespeicherte Position so weit hereinholen, dass das GANZE Fenster zu sehen ist
+      // (die Zieh-Klammer sichert nur einen Mindest-Rest, die Knöpfe rechts lägen draußen).
+      box.style.left=Math.max(0,Math.min(d.left,vw-w))+'px';
+      box.style.top=Math.max(0,Math.min(d.top,vh-h))+'px';
     } else {
       // Kein gespeicherter Ort: mittig platzieren
       box.style.left=Math.max(0,Math.round((vw-w)/2))+'px';
@@ -11529,9 +11529,16 @@ let _colSort = {}; // { [status]: {field:'title'|'tags'|'hv', dir:1|-1} }
   }
 
   // Größe+Position in localStorage speichern (intern, kein Zoom mehr)
-  function _persistModalState(box){
+  // wunschHalten=true → eine nur eingepasste Breite/Höhe ersetzt die gemerkte nicht
+  function _persistModalState(box,wunschHalten){
     const r=box.getBoundingClientRect();
-    try{localStorage.setItem(MODAL_DEFAULT_KEY,JSON.stringify({w:Math.round(r.width),h:Math.round(r.height),left:Math.round(r.left),top:Math.round(r.top)}));}catch(e){}
+    let w=Math.round(r.width),h=Math.round(r.height);
+    if(wunschHalten){
+      const d=_getDefault();
+      w=_pamWunschMass(w,d.w,Math.round(window.innerWidth*0.96));
+      h=_pamWunschMass(h,d.h,Math.round(window.innerHeight*0.92));
+    }
+    try{localStorage.setItem(MODAL_DEFAULT_KEY,JSON.stringify({w:w,h:h,left:Math.round(r.left),top:Math.round(r.top)}));}catch(e){}
   }
 
   // 💾 Knopf → aktuelle Größe+Position als Standard speichern
@@ -11574,6 +11581,7 @@ let _colSort = {}; // { [status]: {field:'title'|'tags'|'hv', dir:1|-1} }
     box.style.width=r.width+'px';box.style.height=r.height+'px';
     box.classList.add('is-placed');
     _mdOx=e.clientX-r.left;_mdOy=e.clientY-r.top;_mdDrag=true;
+    _mdSX=e.clientX;_mdSY=e.clientY;_mdBewegt=false;
     e.preventDefault();
   });
 
@@ -11589,6 +11597,7 @@ let _colSort = {}; // { [status]: {field:'title'|'tags'|'hv', dir:1|-1} }
     }
     box.style.width=r.width+'px';box.style.height=r.height+'px';
     _mdRSX=e.clientX;_mdRSY=e.clientY;_mdRW=r.width;_mdRH=r.height;
+    _mdSX=e.clientX;_mdSY=e.clientY;_mdBewegt=false;
     _mdResize=true;
     document.body.style.cursor='se-resize';
     document.body.style.userSelect='none';
@@ -11597,6 +11606,7 @@ let _colSort = {}; // { [status]: {field:'title'|'tags'|'hv', dir:1|-1} }
 
   document.addEventListener('mousemove',function(e){
     const box=_mb();if(!box)return;
+    if((_mdDrag||_mdResize)&&Math.abs(e.clientX-_mdSX)+Math.abs(e.clientY-_mdSY)>3)_mdBewegt=true;
     if(_mdDrag){
       const p=_pamZugKlammer(e.clientX-_mdOx,e.clientY-_mdOy); // b891: eine Klammer für alle Griffe
       box.style.left=p.x+'px';
@@ -11614,10 +11624,10 @@ let _colSort = {}; // { [status]: {field:'title'|'tags'|'hv', dir:1|-1} }
     const wasDrag=_mdDrag,wasResize=_mdResize;
     if(_mdResize){document.body.style.cursor='';document.body.style.userSelect='';}
     _mdDrag=false;_mdResize=false;
-    if(wasDrag||wasResize){
+    if((wasDrag||wasResize)&&_mdBewegt){
       const box=_mb();
       if(box&&document.getElementById('taskModal').classList.contains('open')){
-        _persistModalState(box);
+        _persistModalState(box,true);
         if(typeof showToast==='function')showToast('📌 Position gespeichert','info',1400);
       }
     }
@@ -11698,8 +11708,50 @@ let _pamFensterWaechterT=null;
 window.addEventListener('resize',function(){
   clearTimeout(_pamFensterWaechterT);
   _pamFensterWaechterT=setTimeout(function(){
+    _pamFensterEinpassen();
     try{_pamSchwebendeFenster().forEach(_pamFixLageKlammern);}catch(e){}
   },200);
+});
+
+// ── EINPASSEN – Auftrag/Aufgabe/Objekt und E-Mail richten sich nach der Größe von PAM ──
+// Nur diese zwei Fenster haben eine gemerkte Wunschgröße. Gezeigt wird Wunsch oder Grenze, je
+// nachdem, was kleiner ist; der Wunsch bleibt gespeichert und kommt zurück, sobald Platz ist.
+
+// Was nach Ziehen/Loslassen zu merken ist: Steht das Maß noch genau auf dem eingepassten Wert,
+// hat niemand daran gezogen → Wunsch behalten. Sonst gilt das neue Maß.
+function _pamWunschMass(ist,wunsch,grenze){
+  return (wunsch&&Math.abs(ist-Math.min(wunsch,grenze))<2)?wunsch:ist;
+}
+
+const _PAM_EM_RAND=20; // so viel bleibt neben und über dem E-Mail-Fenster mindestens frei
+function _emWunschGroesse(){
+  let s=null;try{s=JSON.parse(localStorage.getItem(_EM_MODAL_KEY)||'null');}catch(e){}
+  return (s&&s.w>400&&s.h>250)?s:null;
+}
+function _emFensterEinpassen(){
+  const box=document.getElementById('emModalBox');if(!box)return;
+  const vw=window.innerWidth, vh=window.innerHeight, s=_emWunschGroesse();
+  box.style.width=s?Math.min(s.w,vw-_PAM_EM_RAND)+'px':'';
+  box.style.height=s?Math.min(s.h,vh-_PAM_EM_RAND)+'px':'';
+  box.style.maxWidth=s?'none':'';
+  box.style.minWidth=(vw-_PAM_EM_RAND<520)?'0':''; // die Mindestbreite aus dem Stil passt sonst selbst nicht hinein
+  _pamFixLageKlammern(box);
+}
+function _pamFensterEinpassen(){
+  try{
+    const tm=document.getElementById('taskModal');
+    if(tm&&tm.classList.contains('open')&&typeof _applyStoredModalSize2==='function')_applyStoredModalSize2();
+  }catch(e){}
+  try{
+    const em=document.getElementById('emailTaskModal');
+    if(em&&em.classList.contains('open'))_emFensterEinpassen();
+  }catch(e){}
+}
+// Doppelklick auf die Kopfzeile des E-Mail-Fensters – wie beim Auftrag, aber nicht in Feldern und auf Knöpfen
+document.addEventListener('dblclick',function(e){
+  if(!e.target.closest||!e.target.closest('#emModalBox .em-topbar'))return;
+  if(e.target.closest('button,input,select,textarea,a'))return;
+  _emFensterEinpassen();
 });
 
 // 🧲 Topbar-Knopf: alles Offene zurück in die Mitte – schließt nichts, verwirft nichts.
@@ -70261,17 +70313,8 @@ function openEmailTaskModal(task,board){
     _emBox.style.transform='translate(-50%,-50%)';
     _emBox.style.top='50%';
     _emBox.style.left='50%';
-    // #380: gespeicherte Fenstergröße wiederherstellen statt bei jedem Öffnen zurückzusetzen
-    let _emSz=null;try{_emSz=JSON.parse(localStorage.getItem(_EM_MODAL_KEY)||'null');}catch(e){}
-    if(_emSz&&_emSz.w>400&&_emSz.h>250){
-      _emBox.style.width=_emSz.w+'px';
-      _emBox.style.height=_emSz.h+'px';
-      _emBox.style.maxWidth='none';
-    }else{
-      _emBox.style.width='';
-      _emBox.style.height='';
-      _emBox.style.maxWidth='';
-    }
+    // #380: gespeicherte Fenstergröße wiederherstellen, höchstens so groß, wie PAM gerade ist
+    if(typeof _emFensterEinpassen==='function')_emFensterEinpassen();
     _emBox._emDragInit=false; // Drag-Listener neu initialisieren
   }
   _emDazuSetzen(true);   // b925: „Dazu gehört" beim Öffnen zu; die Kopfzeile nennt, was drinsteckt
@@ -77702,7 +77745,11 @@ function _initEmailResizers(){
         if(rp&&!rp.classList.contains('collapsed')){rp.style.zoom=scale.toFixed(2);rp.style.minHeight='100%';}
       }
       function onUp(){
-        try{localStorage.setItem(_EM_MODAL_KEY,JSON.stringify({w:modal.offsetWidth,h:modal.offsetHeight}));}catch(e){} // #380: Größe merken
+        // #380: Größe merken – nur was wirklich gezogen wurde
+        const nw=modal.offsetWidth,nh=modal.offsetHeight,wu=_emWunschGroesse()||{};
+        if(Math.abs(nw-sw)>1||Math.abs(nh-sh)>1){
+          try{localStorage.setItem(_EM_MODAL_KEY,JSON.stringify({w:_pamWunschMass(nw,wu.w,window.innerWidth-_PAM_EM_RAND),h:_pamWunschMass(nh,wu.h,window.innerHeight-_PAM_EM_RAND)}));}catch(e){}
+        }
         newHandle.removeEventListener('pointermove',onMove);newHandle.removeEventListener('pointerup',onUp);
       }
       newHandle.addEventListener('pointermove',onMove);newHandle.addEventListener('pointerup',onUp);
