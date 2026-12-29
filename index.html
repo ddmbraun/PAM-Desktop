@@ -10809,7 +10809,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-24 · #1413'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-24-b1413) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-29 · #1414'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-29-b1414) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -15765,12 +15765,130 @@ const PC_BACKUP_KEY = 'pam_board_backup_v1';
 
 let workspaceFolderId = localStorage.getItem('pam_workspace_folder_id') || null;
 
-// ── localStorage-Backup: Boards lokal sichern (Absicherung wenn Drive nicht erreichbar) ──
+/* ══ Notsicherung im großen Browser-Speicher (IndexedDB) ════════════════════════════════════════════
+   Die Kopie aller Karten passt nicht mehr in den kleinen Browser-Speicher (ca. 5 MB, geteilt mit den
+   Schwester-Apps). Sie liegt deshalb in einer eigenen kleinen Datenbank: ein Schlüssel, ein Text.
+   · Sofort lesbar bleibt sie über den Merker .txt (beim Start geladen, bei jedem Sichern erneuert).
+   · Beim Start gewinnt die NEUERE Kopie (Zeitstempel im Text); eine Kopie im kleinen Speicher wird
+     übernommen und dort erst gelöscht, wenn das Schreiben hier bestätigt ist.
+   · Die Verbindung bleibt offen: nur so ist das Schreiben beim Schließen des Fensters schnell genug.
+   · Geht der große Speicher nicht, gilt der alte Weg samt seinen Warnungen (_pcSichWeg gibt null).
+   · Ein leerer Stand (vor dem Laden, am Anmeldebild) wird nie gesichert – er überschriebe sonst die
+     Kopie, die gerade gebraucht wird. */
+const _PC_SICH_DB='pam-desktop-sicherung-v1',_PC_SICH_FACH='kv',_PC_SICH_KEY='board_backup';
+var _pcSich={db:null,start:null,geladen:false,txt:null,aus:false,ausfallBis:0,fehler:''};
+function _pcSichTs(txt){const m=/^\{"ts":"([^"]{10,40})"/.exec(String(txt||'').slice(0,80));return m?(Date.parse(m[1])||0):0;}
+function _pcSichLeer(data){
+  if(!data||typeof data!=='object')return true;
+  if(Array.isArray(data._archivedTasks)&&data._archivedTasks.length)return false;
+  return !Object.keys(data).some(function(k){return k.charAt(0)!=='_'&&Array.isArray(data[k])&&data[k].length;});
+}
+function _pcSichGeht(){try{return typeof indexedDB!=='undefined'&&!!indexedDB&&Date.now()>=_pcSich.ausfallBis;}catch(e){return false;}}   // gesperrter Speicher wirft schon beim Ansehen
+function _pcSichOeffnen(){
+  return new Promise(function(res,rej){
+    let vorbei=false;
+    const uhr=setTimeout(function(){vorbei=true;rej(new Error('Der große Browser-Speicher antwortet nicht'));},8000);
+    const rq=indexedDB.open(_PC_SICH_DB,1);
+    rq.onupgradeneeded=function(){if(!rq.result.objectStoreNames.contains(_PC_SICH_FACH))rq.result.createObjectStore(_PC_SICH_FACH,{keyPath:'k'});};
+    rq.onsuccess=function(){clearTimeout(uhr);if(vorbei){try{rq.result.close();}catch(e){}return;}res(rq.result);};
+    rq.onerror=function(){clearTimeout(uhr);rej(rq.error);};
+  });
+}
+// Verbindung öffnen und die vorhandene Kopie laden. Läuft beim Start einmal, nach einem Abriss erneut.
+function _pcSichStart(){
+  if(_pcSich.start)return _pcSich.start;
+  if(!_pcSichGeht()){_pcSich.geladen=true;return Promise.resolve();}
+  _pcSich.start=_pcSichOeffnen().then(function(db){
+    const zu=function(){if(_pcSich.db===db){_pcSich.db=null;_pcSich.start=null;}};
+    db.onversionchange=function(){try{db.close();}catch(e){}zu();};
+    db.onclose=zu;
+    return new Promise(function(res,rej){
+      const rq=db.transaction(_PC_SICH_FACH,'readonly').objectStore(_PC_SICH_FACH).get(_PC_SICH_KEY);
+      rq.onsuccess=function(){const v=rq.result;res(v&&typeof v.txt==='string'?v.txt:null);};
+      rq.onerror=function(){rej(rq.error);};
+    }).then(function(gross){
+      _pcSich.db=db;
+      if(_pcSich.aus)return;
+      let klein=null;try{klein=localStorage.getItem(PC_BACKUP_KEY);}catch(e){}
+      let best=gross;
+      [klein,_pcSich.txt].forEach(function(t){if(t&&(!best||_pcSichTs(t)>_pcSichTs(best)))best=t;});
+      _pcSich.txt=best;
+      if(best&&best!==gross)_pcSichSchreiben(best);
+      else if(klein)_pcSichKleinWeg(best);
+    });
+  }).catch(function(e){_pcSichGescheitert(e);}).then(function(){_pcSich.geladen=true;});
+  return _pcSich.start;
+}
+function _pcSichBereit(){return _pcSich.geladen?Promise.resolve():_pcSichStart();}
+// Kopie im kleinen Speicher löschen – nur, wenn sie nicht neuer ist als die gesicherte
+function _pcSichKleinWeg(txt){
+  try{const k=localStorage.getItem(PC_BACKUP_KEY);if(k!==null&&_pcSichTs(k)<=_pcSichTs(txt))localStorage.removeItem(PC_BACKUP_KEY);}catch(e){}
+}
+// Schreibt ohne zu warten; true = auf den Weg gebracht. commit() gleich mit, damit es auch beim Schließen ankommt.
+function _pcSichSchreiben(txt){
+  try{
+    const tx=_pcSich.db.transaction(_PC_SICH_FACH,'readwrite');
+    tx.objectStore(_PC_SICH_FACH).put({k:_PC_SICH_KEY,txt:txt,ts:_pcSichTs(txt)});
+    tx.oncomplete=function(){_pcSich.fehler='';_pcSichKleinWeg(txt);};
+    tx.onabort=function(){_pcSichGescheitert(tx.error||new Error('Schreiben abgebrochen'));};
+    if(typeof tx.commit==='function')tx.commit();
+    return true;
+  }catch(e){
+    console.warn('[PAM] Notsicherung, großer Speicher:',e);
+    _pcSich.db=null;_pcSich.start=null;   // Verbindung weg → beim nächsten Mal neu öffnen
+    return false;
+  }
+}
+// Der große Speicher hat versagt: 10 Minuten lang gilt der alte Weg, der jetzige Stand geht sofort dorthin.
+function _pcSichGescheitert(e){
+  console.warn('[PAM] Notsicherung, großer Speicher:',e);
+  _pcSich.fehler=String((e&&e.message)||e||'Fehler');
+  _pcSich.ausfallBis=Date.now()+600000;
+  try{if(_pcSich.db)_pcSich.db.close();}catch(x){}
+  _pcSich.db=null;_pcSich.start=null;
+  if(_pcSich.aus||!_pcSich.txt)return;
+  try{localStorage.setItem(PC_BACKUP_KEY,_pcSich.txt);}
+  catch(x){if(typeof _pamBackupWarnung==='function')_pamBackupWarnung('voll');}
+}
+// true/false = hier erledigt (wie _saveLocalBackup), null = der große Speicher geht nicht → alter Weg
+function _pcSichWeg(snap){
+  if(_pcSich.aus)return false;
+  if(_pcSichLeer(snap.data))return !!_pcSich.txt;
+  if(!_pcSichGeht())return null;
+  const txt=JSON.stringify(snap);
+  _pcSich.txt=txt;
+  if(_pcSich.db&&_pcSichSchreiben(txt))return true;
+  _pcSichStart();   // noch nicht offen: schreibt den Merker, sobald es so weit ist – bis dahin, wenn Platz ist, in den kleinen
+  try{localStorage.setItem(PC_BACKUP_KEY,txt);return true;}catch(e){return false;}
+}
+// Beim Abmelden: Kopie an beiden Orten weg, und bis zum Neuladen wird keine neue angelegt. false = nicht gelungen
+function _pcSichLoeschen(){
+  _pcSich.aus=true;_pcSich.txt=null;
+  try{localStorage.removeItem(PC_BACKUP_KEY);}catch(e){}
+  if(typeof indexedDB==='undefined'||!indexedDB)return Promise.resolve(true);
+  const weg=function(db){
+    return new Promise(function(res){
+      const tx=db.transaction(_PC_SICH_FACH,'readwrite');
+      tx.objectStore(_PC_SICH_FACH).clear();
+      tx.oncomplete=function(){res(true);};
+      tx.onabort=function(){res(false);};
+    });
+  };
+  return Promise.race([
+    (_pcSich.db?Promise.resolve(_pcSich.db):_pcSichOeffnen()).then(weg).catch(function(e){console.warn('[PAM] Notsicherung löschen:',e);return false;}),
+    new Promise(function(res){setTimeout(function(){res(false);},9000);})
+  ]);
+}
+try{_pcSichStart();}catch(e){console.warn('[PAM] Notsicherung:',e);}
+
+// ── Backup: Boards lokal sichern (Absicherung wenn Drive nicht erreichbar) ──
 function _saveLocalBackup(){
   // b805: Erfolg zurückmelden – „lokal gesichert" darf nur noch behauptet werden,
   // wenn das Ablegen wirklich geklappt hat (Speicher voll = false).
   try{
     const snap={ts:new Date().toISOString(),data:buildSaveObject()};
+    // zuerst der große Browser-Speicher; ab hier abwärts nur noch der Weg für den Fall, dass er nicht geht
+    if(typeof _pcSichWeg==='function'){const _r=_pcSichWeg(snap);if(_r!==null)return _r;}
     const _txt=JSON.stringify(snap);
     // b902: Vorwarnung, BEVOR der Browser-Speicher (ca. 5 MB je Adresse, geteilt mit den Schwester-Apps) voll ist
     if(_txt.length>3500000&&typeof _pamBackupWarnung==='function')_pamBackupWarnung('fast',_txt.length);
@@ -15797,7 +15915,11 @@ function _pamBackupWarnung(art,len){
   return true;
 }
 function _getLocalBackup(){
-  try{const s=localStorage.getItem(PC_BACKUP_KEY);return s?JSON.parse(s):null;}catch(e){return null;}
+  try{
+    let s=localStorage.getItem(PC_BACKUP_KEY);
+    if(typeof _pcSich!=='undefined'&&_pcSich.txt&&(!s||_pcSichTs(_pcSich.txt)>=_pcSichTs(s)))s=_pcSich.txt;   // der Merker aus dem großen Speicher
+    return s?JSON.parse(s):null;
+  }catch(e){return null;}
 }
 
 // ── b637: Fangnetz – Tasks, die nur im lokalen Backup existieren ──────────
@@ -15865,6 +15987,7 @@ function _checkBackupVerlust(){
     if(document.getElementById('_vbsDlg')||document.getElementById('_immoDlg')||document.querySelector('.modal-overlay.open')){
       setTimeout(_checkBackupVerlust,30000);return;
     }
+    if(typeof _pcSich!=='undefined'&&!_pcSich.geladen){setTimeout(_checkBackupVerlust,300);return;}   // Kopie wird noch geladen
     _backupCheckLief=true;
     const backup=_getLocalBackup();
     if(!backup||!backup.data)return;
@@ -16283,6 +16406,7 @@ async function gdriveTokenCallback(resp) {
       // Fix 2026-05-24: Lokales Backup prüfen – wenn neuer als Drive-Stand, Banner anzeigen
       (async function _checkBackupAfterReconnect(){
         try{
+          if(typeof _pcSichBereit==='function')await _pcSichBereit();
           const bk=_getLocalBackup();
           if(bk&&bk.ts&&bk.data){
             // Drive modifiedTime holen
@@ -16658,7 +16782,7 @@ window.addEventListener('beforeunload',(e)=>{
 // und keine Feldänderungen stattfinden (kein oninput-Trigger)
 (function _startPermanentSaveInterval(){
   setInterval(function(){
-    _saveLocalBackup(); // Immer localStorage aktuell halten
+    _saveLocalBackup(); // lokale Sicherung immer aktuell halten
     if(!_taskModalDirty) return; // Nichts geändert → kein Drive-Upload nötig
     const taskId = (document.getElementById('taskId')||{}).value||'';
     if(!taskId) return; // Neuer unsaved Task → wird beim Schließen gespeichert
@@ -18833,13 +18957,16 @@ document.addEventListener('DOMContentLoaded',()=>{
     };
     setTimeout(_check,3000);
   })();
-  const bk=_getLocalBackup();
-  if(bk&&bk.data&&bk.ts){
-    const btn=document.getElementById('restoreBackupBtn');
-    const hint=document.getElementById('restoreBackupHint');
-    if(btn)btn.style.display='';
-    if(hint)hint.textContent='Letzter Stand: '+new Date(bk.ts).toLocaleString('de-DE');
-  }
+  const _bkZeigen=function(){
+    const bk=_getLocalBackup();
+    if(bk&&bk.data&&bk.ts){
+      const btn=document.getElementById('restoreBackupBtn');
+      const hint=document.getElementById('restoreBackupHint');
+      if(btn)btn.style.display='';
+      if(hint)hint.textContent='Letzter Stand: '+new Date(bk.ts).toLocaleString('de-DE');
+    }
+  };
+  if(typeof _pcSichBereit==='function')_pcSichBereit().then(_bkZeigen);else _bkZeigen();
 });
 // Gibt die Spalten des aktuellen (oder angegebenen) Boards zurück
 function getBoardStatuses(board){
@@ -26671,7 +26798,8 @@ function _btbFotoTile(x){
   const cached=id?_desktopFotoBlobCache.get(id):null;
   const thumb=((typeof _fotoFrischUrl==='function')&&_fotoFrischUrl(id,400))||f.thumbnailLink||f.thumbnail||_hvBildCacheLookup(id)||'';   // b1172: frische Vorschau zuerst
   const dId=safeId?'data-foto-id="'+safeId+'" ':'';
-  const srcAttr=cached?('src="'+esc(cached)+'" '+dId):(thumb?('src="'+esc(thumb)+'" '+dId):dId);
+  const klSrc=(safeId&&typeof _fkSrc==='function')?_fkSrc(id,400,thumb):thumb;   // kleines Bild von diesem Rechner geht vor
+  const srcAttr=cached?('src="'+esc(cached)+'" '+dId):(klSrc?('src="'+esc(klSrc)+'" '+dId):dId);
   const zeit=_btbZeit(x.d);
   const isVid=_isVideo(f.mimeType,name);
   const inner=isVid
@@ -35770,6 +35898,208 @@ async function loadDesktopFotoThumb(imgEl,driveId){
   if(url){imgEl.src=url;imgEl.style.display='';}
   else{imgEl.style.display='none';const p=imgEl.parentElement;if(p)p.classList.add('fallback');}
 }
+/* ══ Kleine Fotobilder bleiben auf diesem Rechner ═══════════════════════════════════════════════════
+   Die Kachelbilder kamen bei jedem Öffnen neu von Google; die Adressen dafür gelten nur eine Weile.
+   Jetzt wird jedes kleine Bild, das einmal da war, in einer eigenen Datenbank behalten und beim nächsten
+   Mal von dort gezeigt – ohne Google zu fragen, auch ohne gültige Anmeldung.
+   · Zwei Größen: 400 (Karte, Bautagebuch) und 800 (Galerie, Foto-Fenster); Schlüssel „Kennung|Größe“.
+   · Behalten wird nur das Bild von der frischen Adresse genau dieser Kennung – nie die gespeicherte
+     Adresse am Foto (die zeigt bei bemalten Fotos das Original). Der Abruf läuft im Hintergrund auf einer
+     eigenen Spur (2 gleichzeitig), die Anzeige wartet nie darauf.
+   · Geändertes Foto: die Prüfsumme aus der Ordner-Abfrage passt nicht mehr → kleines Bild weg, neu holen.
+     Ohne Prüfsumme (Verweis-Fotos) nach 30 Tagen auffrischen, nach 60 Tagen nicht mehr zeigen.
+   · Obergrenze _FK_MAX Bilder, die ältesten zuerst weg. „Fotospeicher leeren“ räumt sie mit weg.
+   Eigene Datenbank, weil „drive-photo-cache-v1“ mit PAM Mobil geteilt ist. Geht hier irgendetwas nicht,
+   bleibt es beim bisherigen Weg über Google. */
+const _FK_DB='pam-desktop-fotoklein-v1',_FK_MAX=6000,_FK_TAG=86400000;
+var _fk={db:null,start:null,aus:false,da:new Map(),url:new Map(),md5:new Map(),laeuft:new Set(),warte:[],aktiv:0,uhr:null,netzPech:0,netzAusBis:0};
+function _fkGeht(){
+  if(_fk.aus||(typeof PAM_NOTBETRIEB!=='undefined'&&PAM_NOTBETRIEB))return false;
+  try{return typeof indexedDB!=='undefined'&&!!indexedDB;}catch(e){return false;}
+}
+function _fkStart(){
+  if(_fk.start)return _fk.start;
+  if(!_fkGeht())return Promise.resolve(null);
+  _fk.start=new Promise(function(res,rej){
+    const rq=indexedDB.open(_FK_DB,1);
+    rq.onupgradeneeded=function(){
+      ['liste','bilder'].forEach(function(n){if(!rq.result.objectStoreNames.contains(n))rq.result.createObjectStore(n,{keyPath:'k'});});
+    };
+    rq.onsuccess=function(){res(rq.result);};
+    rq.onerror=function(){rej(rq.error);};
+  }).then(function(db){
+    const zu=function(){_fk.db=null;_fk.start=null;};
+    db.onversionchange=function(){try{db.close();}catch(e){}zu();};
+    db.onclose=zu;
+    return new Promise(function(res,rej){   // nur die Liste (Schlüssel, Zeit, Prüfsumme) – nicht die Bilder selbst
+      const rq=db.transaction('liste','readonly').objectStore('liste').getAll();
+      rq.onsuccess=function(){(rq.result||[]).forEach(function(x){_fk.da.set(x.k,{zeit:x.zeit||0,m:x.m||''});});_fk.db=db;res(db);};
+      rq.onerror=function(){rej(rq.error);};
+    });
+  }).catch(function(e){console.warn('[PAM] kleine Fotobilder:',e);_fk.aus=true;return null;});
+  return _fk.start;
+}
+// Schlüssel des vorhandenen Bildes, sonst ''. Für 400 tut es auch das größere.
+function _fkDa(id,px){
+  if(!id||!_fkGeht())return '';
+  const gut=function(k){const i=_fk.da.get(k);return !!i&&(Date.now()-i.zeit)<60*_FK_TAG;};
+  const k=id+'|'+px;
+  if(gut(k))return k;
+  return (px===400&&gut(id+'|800'))?(id+'|800'):'';
+}
+// Adresse des kleinen Bildes, wenn es in dieser Sitzung schon gelesen wurde
+function _fkUrl(id,px){const k=_fkDa(id,px);return k?(_fk.url.get(k)||''):'';}
+// Bildadresse für eine Kachel: kleines Bild · liegt es nur auf der Platte: nichts (es wird gleich nachgelesen) · sonst alt
+function _fkSrc(id,px,alt){return _fkDa(id,px)?_fkUrl(id,px):alt;}
+async function _fkHolen(id,px){
+  const k=_fkDa(id,px);
+  if(!k)return '';
+  if(_fk.url.has(k))return _fk.url.get(k);
+  try{
+    const db=await _fkStart();
+    if(!db)return '';
+    const b=await new Promise(function(res,rej){
+      const rq=db.transaction('bilder','readonly').objectStore('bilder').get(k);
+      rq.onsuccess=function(){res(rq.result&&rq.result.b);};
+      rq.onerror=function(){rej(rq.error);};
+    });
+    if(_fk.url.has(k))return _fk.url.get(k);
+    if(!b||!b.size){_fk.da.delete(k);return '';}
+    const u=URL.createObjectURL(b);
+    _fk.url.set(k,u);
+    return u;
+  }catch(e){return '';}
+}
+// Im Hintergrund behalten – nur mit frischer Adresse genau dieser Kennung
+function _fkMerken(id,px){
+  if(!id||!_fkGeht()||Date.now()<_fk.netzAusBis)return;
+  const k=id+'|'+px,i=_fk.da.get(k);
+  if(_fk.laeuft.has(k)||(i&&(Date.now()-i.zeit)<30*_FK_TAG))return;
+  const u=(typeof _fotoFrischUrl==='function')?_fotoFrischUrl(id,px):'';
+  if(!/^https:\/\/[a-z0-9.-]+\.googleusercontent\.com\//i.test(u))return;
+  _fk.laeuft.add(k);
+  _fk.warte.push({k:k,u:u});
+  if(!_fk.uhr)_fk.uhr=setTimeout(function(){_fk.uhr=null;_fkWeiter();_fkWeiter();},1200);   // erst die sichtbaren Bilder
+}
+function _fkWeiter(){
+  if(_fk.aktiv>=2)return;
+  const x=_fk.warte.shift();
+  if(!x)return;
+  _fk.aktiv++;
+  fetch(x.u,{mode:'cors',credentials:'omit'}).then(async function(r){
+    _fk.netzPech=0;
+    if(!r.ok)return;
+    const b=await r.blob();
+    if(/^image\//.test(b.type)&&b.size>200&&b.size<3000000)await _fkSpeichern(x.k,b);
+  }).catch(function(){
+    // dreimal hintereinander gar keine Antwort: eine halbe Stunde nicht weiter versuchen (Anzeige läuft über Google wie bisher)
+    if(++_fk.netzPech>=3){_fk.netzPech=0;_fk.netzAusBis=Date.now()+1800000;_fk.warte.forEach(function(w){_fk.laeuft.delete(w.k);});_fk.warte=[];}
+  }).then(function(){_fk.laeuft.delete(x.k);_fk.aktiv--;_fkWeiter();});
+}
+async function _fkSpeichern(k,blob){
+  const db=await _fkStart();
+  if(!db)return false;
+  const info={k:k,zeit:Date.now(),m:_fk.md5.get(k.slice(0,k.lastIndexOf('|')))||''};
+  // die ältesten weg, sobald es zu viele sind (gleich 200 auf einmal, sonst wäre das bei jedem Bild fällig)
+  let alt=[];
+  if(_fk.da.size>=_FK_MAX&&!_fk.da.has(k))alt=Array.from(_fk.da.entries()).sort(function(a,b){return a[1].zeit-b[1].zeit;}).slice(0,_fk.da.size-_FK_MAX+200).map(function(e){return e[0];});
+  const ok=await new Promise(function(res){
+    try{
+      const tx=db.transaction(['liste','bilder'],'readwrite'),l=tx.objectStore('liste'),b=tx.objectStore('bilder');
+      alt.forEach(function(a){l.delete(a);b.delete(a);});
+      b.put({k:k,b:blob});l.put(info);
+      tx.oncomplete=function(){res(true);};
+      tx.onabort=function(){res(false);};
+    }catch(e){res(false);}
+  });
+  if(!ok){_fk.netzAusBis=Date.now()+1800000;return false;}   // z. B. Platte voll: nicht weiter füllen
+  alt.forEach(_fkVergessen);
+  _fkVergessen(k);   // eine ältere Fassung im Speicher gilt nicht mehr
+  _fk.da.set(k,{zeit:info.zeit,m:info.m});
+  return true;
+}
+function _fkVergessen(k){
+  _fk.da.delete(k);
+  const u=_fk.url.get(k);
+  if(u){_fk.url.delete(k);setTimeout(function(){try{URL.revokeObjectURL(u);}catch(e){}},60000);}   // eine Kachel zeigt es vielleicht noch
+}
+// Nach der Ordner-Abfrage: hat sich ein Foto geändert, gilt sein kleines Bild nicht mehr
+function _fkAbgleich(dateien){
+  if(!_fkGeht())return;
+  const weg=[],nach=[];
+  (dateien||[]).forEach(function(f){
+    if(!f||!f.id||!f.md5Checksum)return;
+    _fk.md5.set(f.id,f.md5Checksum);
+    [400,800].forEach(function(px){
+      const k=f.id+'|'+px,i=_fk.da.get(k);
+      if(!i)return;
+      if(!i.m){i.m=f.md5Checksum;nach.push({k:k,zeit:i.zeit,m:i.m});}
+      else if(i.m!==f.md5Checksum)weg.push(k);
+    });
+  });
+  weg.forEach(_fkVergessen);
+  if(!_fk.db||(!weg.length&&!nach.length))return;
+  try{
+    const tx=_fk.db.transaction(['liste','bilder'],'readwrite'),l=tx.objectStore('liste'),b=tx.objectStore('bilder');
+    weg.forEach(function(k){l.delete(k);b.delete(k);});
+    nach.forEach(function(x){l.put(x);});
+  }catch(e){}
+}
+// Google hatte kein kleines Bild, das Original wurde geladen: daraus selbst ein kleines machen
+async function _fkAusOriginal(id,px,url){
+  if(!id||!url||!_fkGeht()||_fkDa(id,px))return;
+  const k=id+'|'+px;
+  if(_fk.laeuft.has(k))return;
+  _fk.laeuft.add(k);
+  try{
+    const roh=await (await fetch(url)).blob();
+    if(!/^image\//.test(roh.type)||roh.size>40000000)return;
+    const bm=await createImageBitmap(roh);
+    const m=Math.min(1,px/Math.max(bm.width,bm.height)),c=document.createElement('canvas');
+    c.width=Math.max(1,Math.round(bm.width*m));c.height=Math.max(1,Math.round(bm.height*m));
+    const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(bm,0,0,c.width,c.height);
+    try{bm.close();}catch(e){}
+    const b=await new Promise(function(res){c.toBlob(res,'image/jpeg',0.82);});
+    if(b)await _fkSpeichern(k,b);
+  }catch(e){}
+  finally{_fk.laeuft.delete(k);}
+}
+async function _fkAnzahl(){try{await _fkStart();}catch(e){}return _fk.da.size;}
+async function _fkLeeren(){
+  const db=await _fkStart();
+  if(!db)return false;
+  const ok=await new Promise(function(res){
+    try{
+      const tx=db.transaction(['liste','bilder'],'readwrite');
+      tx.objectStore('liste').clear();tx.objectStore('bilder').clear();
+      tx.oncomplete=function(){res(true);};tx.onabort=function(){res(false);};
+    }catch(e){res(false);}
+  });
+  if(ok)Array.from(_fk.da.keys()).forEach(_fkVergessen);
+  return ok;
+}
+// Großansicht: bis das Original da ist, steht das kleine Bild schon in voller Größe – sonst die 1000er-Vorschau von Google.
+// Gibt true zurück, wenn es wirklich zu sehen ist.
+async function _fkGrossVorab(cnt,id,nochDran){
+  try{
+    let u=await _fkHolen(id,800);
+    if(!u)u=await _fkHolen(id,400);
+    if(!u&&typeof _fotoFrischUrl==='function')u=_fotoFrischUrl(id,1000);
+    if(!u||!nochDran())return false;
+    const p=new Image();
+    const da=await new Promise(function(res){p.onload=function(){res(p.naturalWidth>0);};p.onerror=function(){res(false);};p.src=u;});
+    if(!da||!nochDran())return false;
+    {
+      const v=p.naturalWidth/p.naturalHeight;
+      cnt.style.display='';
+      cnt.innerHTML='<div style="position:relative;"><img src="'+esc(u)+'" alt="" id="deskLbVorab" style="display:block;width:min(90vw,calc(78vh * '+v.toFixed(4)+'));height:auto;">'
+        +'<div id="deskLbVorabText" style="position:absolute;left:50%;bottom:10px;transform:translateX(-50%);background:rgba(0,0,0,.6);color:#fff;font-size:11px;padding:3px 10px;border-radius:10px;pointer-events:none;">wird scharf …</div></div>';
+    }
+    return true;
+  }catch(e){return false;}
+}
+try{_fkStart();}catch(e){}
+
 /* ══ b1172 (Frank 11.10.2026 „baue 1“): Fotos laden zuverlässig – auch bei 200 Fotos an einer Karte ══
    Befund 10.10. (Karte mit 206 Fotos): die gespeicherten Vorschau-Adressen (thumbnailLink) laufen nach einiger Zeit ab (403);
    dann lud jede Kachel das GANZE Original (alt=media), die Galerie und das Foto-Fenster sogar alle auf einmal ohne Warteschlange;
@@ -35791,6 +36121,8 @@ function _fotoFrischUrl(id,px){
 }
 // frische Vorschau-Adresse holen: erst die laufende Ordner-Abfrage abwarten, dann Speicher, dann einzeln bei Drive (_hvThumb)
 async function _fotoVorschauFrisch(id){
+  const schon=_hvThumbCache[id];
+  if(schon&&schon.u&&(Date.now()-schon.ts)<_HV_CACHE_MS)return schon.u;   // liegt schon da → nicht auf die Ordner-Abfrage warten
   try{if(_fotoFrischPromise)await _fotoFrischPromise;}catch(e){}
   const c=_hvThumbCache[id];
   if(c&&c.u&&(Date.now()-c.ts)<_HV_CACHE_MS)return c.u;
@@ -35812,7 +36144,7 @@ function _fotoFrischHolen(){
       let out=[],tok='';
       do{
         const r=await fetch('https://www.googleapis.com/drive/v3/files?q='+encodeURIComponent(q)
-          +'&fields=nextPageToken,files(id,mimeType,thumbnailLink)&pageSize=1000'+(tok?'&pageToken='+encodeURIComponent(tok):''),
+          +'&fields=nextPageToken,files(id,mimeType,thumbnailLink,md5Checksum)&pageSize=1000'+(tok?'&pageToken='+encodeURIComponent(tok):''),
           {headers:{Authorization:'Bearer '+gdriveToken}});
         if(!r.ok)throw new Error('Drive '+r.status);
         const j=await r.json();
@@ -35824,6 +36156,7 @@ function _fotoFrischHolen(){
     let alle=oben.slice();
     const ordner=oben.filter(function(f){return f&&f.mimeType==='application/vnd.google-apps.folder';});
     for(const o of ordner){try{alle=alle.concat(await liste("'"+o.id+"' in parents and trashed=false"));}catch(e){}}   // nacheinander – kein Lade-Sturm
+    if(typeof _fkAbgleich==='function')_fkAbgleich(alle);   // geändertes Foto → kleines Bild auf der Platte gilt nicht mehr
     const jetzt=Date.now();let n=0;
     alle.forEach(function(f){if(f&&f.id&&f.thumbnailLink){_hvThumbCache[f.id]={u:String(f.thumbnailLink).replace(/=s\d+(-c)?$/,'=s1000'),ts:jetzt};n++;}});
     return n;
@@ -35836,8 +36169,12 @@ function _fotoFrischHolen(){
 // nach der Ordner-Abfrage: Kacheln, die noch nichts zeigen, bekommen die frische Vorschau (Karte, Bautagebuch, Galerie, Foto-Fenster)
 function _fotoFrischAnwenden(){
   const jeBild=function(img,attr,px){
-    if(img.complete&&img.naturalWidth>0)return;   // zeigt schon ein Bild
-    const u=_fotoFrischUrl(img.getAttribute(attr),px);
+    const id=img.getAttribute(attr);
+    if(typeof _fkMerken==='function')_fkMerken(id,px);   // fürs nächste Mal behalten
+    const veraltet=img.dataset.kl==='1'&&typeof _fkDa==='function'&&!_fkDa(id,px);   // zeigt das kleine Bild von der Platte, das Foto hat sich aber geändert
+    if(img.complete&&img.naturalWidth>0&&!veraltet)return;   // zeigt schon ein Bild
+    if(typeof _fkDa==='function'&&_fkDa(id,px)&&!img.dataset.ls)return;   // kommt gerade von der Platte
+    const u=_fotoFrischUrl(id,px);
     if(!u||u===img.getAttribute('src'))return;
     img.dataset.ls='1';img.style.display='';
     const t=img.parentElement;
@@ -35855,6 +36192,15 @@ function _fotoBildStufe(img,attr,px){
   if(!img)return;
   const id=img.getAttribute(attr);
   const st=img.dataset.ls||'';
+  // zuerst das kleine Bild von diesem Rechner – ohne Warteschlange, auch ohne Anmeldung; klappt das nicht, weiter wie bisher
+  if(st===''&&img.dataset.kl!=='1'&&typeof _fkDa==='function'&&_fkDa(id,px)){
+    img.dataset.kl='1';
+    _fkHolen(id,px).then(function(u){
+      if(img.getAttribute(attr)!==id)return;
+      if(u){img.style.display='';img.src=u;}else _fotoBildStufe(img,attr,px);
+    });
+    return;
+  }
   const mitDrive=(typeof gdriveToken!=='undefined'&&!!gdriveToken)||(typeof PAM_NOTBETRIEB!=='undefined'&&!!PAM_NOTBETRIEB);   // b887: im Notbetrieb liefert der Helfer
   if(!id||!mitDrive||st==='3'){img.dataset.ls='3';_fotoKachelFehlt(img);return;}
   if(st===''){
@@ -35862,6 +36208,7 @@ function _fotoBildStufe(img,attr,px){
     _pamLadeSchlange(function(){return _fotoVorschauFrisch(id).then(function(u){
       const g=u?_fotoGr(u,px):'';
       if(!g){_fotoBildStufe(img,attr,px);return;}   // keine Vorschau zu haben → Original
+      if(typeof _fkMerken==='function')_fkMerken(id,px);
       if(g!==img.getAttribute('src')){img.style.display='';img.src=g;return;}
       // dieselbe Vorschau steht schon drin (z. B. von der Ordner-Abfrage): nur wenn GENAU sie gescheitert ist, weiter zum Original –
       // lädt sie noch, entscheidet ihr onerror (Probe 11.10.: sonst kam unnötig das ganze Original)
@@ -35873,7 +36220,7 @@ function _fotoBildStufe(img,attr,px){
     img.dataset.ls='2';
     // b581-Merkregel: die Schlange gehört vor jede Massen-Nachladung
     _pamLadeSchlange(function(){return _fetchDesktopFotoBlob(id).then(function(u){
-      if(u&&u!==img.getAttribute('src')){img.style.display='';img.src=u;}
+      if(u&&u!==img.getAttribute('src')){img.style.display='';img.src=u;if(typeof _fkAusOriginal==='function')_fkAusOriginal(id,px,u);}
       else{img.dataset.ls='3';_fotoKachelFehlt(img);}
     });});
     return;
@@ -35912,6 +36259,10 @@ function _galBildAttr(id,alt){
   const cached=_desktopFotoBlobCache.get(id);
   const frisch=_fotoFrischUrl(id,800);
   const gesp=(alt&&String(alt).slice(0,5)!=='blob:')?_fotoGr(alt,800):'';
+  if(!cached&&typeof _fkDa==='function'&&_fkDa(id,800)){   // kleines Bild von diesem Rechner; noch nicht gelesen → _galBilderLaden holt es
+    const kl=_fkUrl(id,800);
+    return (kl?'src="'+esc(kl)+'" ':'')+'data-foto-id-gal="'+safeId+'" '+(kl?'data-kl="1" ':'');
+  }
   const src=cached||frisch||gesp;
   return (src?'src="'+esc(src)+'" ':'')+'data-foto-id-gal="'+safeId+'" '+((cached||frisch)?'data-ls="1" ':'');
 }
@@ -35919,7 +36270,7 @@ function _galBildFehler(img){_fotoBildStufe(img,'data-foto-id-gal',800);}
 // nach dem Zeichnen: Kacheln ohne Bild holen ihre Vorschau – der Reihe nach über die Warteschlange
 function _galBilderLaden(grid){
   Array.prototype.forEach.call(grid.querySelectorAll('img[data-foto-id-gal]'),function(img){
-    if(img.getAttribute('src'))return;
+    if(img.getAttribute('src')){if(typeof _fkMerken==='function')_fkMerken(img.getAttribute('data-foto-id-gal'),800);return;}
     _fotoBildStufe(img,'data-foto-id-gal',800);
   });
 }
@@ -35953,6 +36304,11 @@ function _desktopThumbFallback(img){
   _fotoBildStufe(img,'data-foto-id',400);
 }
 function hydrateDesktopFotoThumbs(){
+  // was auf diesem Rechner liegt, zuerst – das geht auch ohne gültige Anmeldung
+  if(typeof _fkDa==='function')document.querySelectorAll('#fotoListDesktop img[data-foto-id], #taskNotizList img[data-foto-id]').forEach(function(img){
+    if(img.dataset.hydrated==='1'||img.getAttribute('src')||!_fkDa(img.getAttribute('data-foto-id'),400))return;
+    img.dataset.hydrated='1';_fotoBildStufe(img,'data-foto-id',400);
+  });
   if(!gdriveTokenValid()&&!PAM_NOTBETRIEB)return; // Kein gültiger Token → keine 401-Requests (b887: im Notbetrieb liefert der Helfer)
   if(typeof _fotoFrischHolen==='function'){try{_fotoFrischHolen();}catch(e){}}   // b1172: frische Vorschau-Adressen – eine Abfrage je Ordner
   document.querySelectorAll('#fotoListDesktop img[data-foto-id], #taskNotizList img[data-foto-id]').forEach(img=>{ // b515: auch Bautagebuch-Leiste
@@ -35962,7 +36318,7 @@ function hydrateDesktopFotoThumbs(){
     // Download + je einen modifiedTime-Roundtrip. Abgelaufene Links fängt der onerror-Fallback
     // (_desktopThumbFallback) pro Bild einzeln per Auth-Fetch ab.
     const srcAttr=img.getAttribute('src')||'';
-    if(srcAttr && !srcAttr.endsWith(window.location.href)){img.dataset.hydrated='1';return;}
+    if(srcAttr && !srcAttr.endsWith(window.location.href)){img.dataset.hydrated='1';if(typeof _fkMerken==='function')_fkMerken(img.getAttribute('data-foto-id'),400);return;}
     const id=img.getAttribute('data-foto-id');
     // b1172: ohne gespeichertes Vorschaubild zuerst die frische Vorschau (klein), das Original erst, wenn es die nicht gibt
     if(id&&typeof _fotoBildStufe==='function'){img.dataset.hydrated='1';_fotoBildStufe(img,'data-foto-id',400);return;}
@@ -36334,7 +36690,8 @@ function renderFotoListDesktop(){
     const thumbSrc=((typeof _fotoFrischUrl==='function')&&_fotoFrischUrl(id,400))||f.thumbnailLink||f.thumbnail||_hvBildCacheLookup(id)||'';   // b1172: frische Vorschau zuerst
     // data-foto-id immer setzen (auch wenn thumbSrc vorhanden) → Fallback-Fetch wenn URL abläuft
     const dId=safeId?'data-foto-id="'+safeId+'" ':'';
-    const srcAttr=cached?('src="'+esc(cached)+'" '+dId):(thumbSrc?('src="'+esc(thumbSrc)+'" '+dId):(dId));
+    const klSrc=(safeId&&typeof _fkSrc==='function')?_fkSrc(id,400,thumbSrc):thumbSrc;   // kleines Bild von diesem Rechner geht vor
+    const srcAttr=cached?('src="'+esc(cached)+'" '+dId):(klSrc?('src="'+esc(klSrc)+'" '+dId):(dId));
     // #312/b478: 360°-Erkennung per Name (nur .insp / „pano(rama)" als Wort) oder gemerktem Flag
     const _nm360=(f.editedName||f.name||'');
     const is360=_deskIs360Name(_nm360)||f.is360===true;
@@ -38834,14 +39191,18 @@ async function openFotoDesktop(i,zeigeOriginal){
 // b768: Bild, Video und 360-Grad-Erkennung. Das stand vorher im Rumpf von
 // openFotoDesktop und war damit an einen Platz in taskFotos gebunden. Der Inhalt ist
 // unveraendert - nur der Rahmen ist jetzt einer, den auch ein Verweis-Foto benutzen kann.
+var _deskFotoNr=0;   // wer zuletzt geöffnet wurde, gewinnt – beim schnellen Blättern überholte sonst ein altes Foto das neue
 async function _deskFotoInhalt(f,zeigeOriginal){
   const cnt=document.getElementById('previewContent');
   if(!cnt||!f)return;
+  const nr=++_deskFotoNr;
+  const dran=function(){return nr===_deskFotoNr;};
   // ── Video: eigener Player ──
   if(_isVideo(f.mimeType,f.name)){
     cnt.style.display='';
     if(_videoIsPlayable(f.mimeType,f.name)&&f.driveId){
       const vurl=await _fetchDesktopFotoBlob(f.driveId);
+      if(!dran())return;
       if(vurl){
         _deskCurrentFotoUrl=vurl;
         cnt.innerHTML='<video src="'+esc(vurl)+'" controls autoplay playsinline id="deskLbVideo" '
@@ -38858,7 +39219,10 @@ async function _deskFotoInhalt(f,zeigeOriginal){
   }
   const _viewId=(zeigeOriginal?(f.driveId||f.editedDriveId):(f.editedDriveId||f.driveId));   // b755
   if(_viewId){
+    let vorab=null,fertig=false;   // das Original ist da – ein spätes kleines Bild darf es nicht mehr ersetzen
+    if(typeof _fkGrossVorab==='function'&&!_desktopFotoBlobCache.has(_viewId)&&!_deskIs360Name(f.editedName||f.name))vorab=_fkGrossVorab(cnt,_viewId,function(){return dran()&&!fertig;});
     const url=await _fetchDesktopFotoBlob(_viewId);
+    if(!dran())return;
     if(url){
       _deskCurrentFotoUrl=url;
       // b478: nur eindeutige 360°-Namen sofort als Panorama öffnen (.insp / „pano(rama)" als Wort).
@@ -38872,6 +39236,8 @@ async function _deskFotoInhalt(f,zeigeOriginal){
       // Sonstige Bilder: 360°-Erkennung nur bei exakt 2:1 (Equirectangular, b478)
       const testImg=new Image();
       testImg.onload=()=>{
+        if(!dran())return;
+        fertig=true;
         if(_deskIs360Ratio(testImg.naturalWidth,testImg.naturalHeight)){
           cnt.innerHTML='';cnt.style.display='none';
           _deskInitPannellum(url);
@@ -38883,9 +39249,16 @@ async function _deskFotoInhalt(f,zeigeOriginal){
           const _b=document.getElementById('lb360Btn');if(_b)_b.style.display=_deskIs360Fast(testImg.naturalWidth,testImg.naturalHeight)?'':'none';   // b1162 (P18)
         }
       };
-      testImg.onerror=()=>{cnt.style.display='';cnt.innerHTML='<img src="'+esc(url)+'" alt="" id="deskLbImgFallback">';};
+      testImg.onerror=()=>{if(!dran())return;fertig=true;cnt.style.display='';cnt.innerHTML='<img src="'+esc(url)+'" alt="" id="deskLbImgFallback">';};
       testImg.src=url;return;
     }
+    // kein Original zu bekommen (z. B. keine Verbindung): das kleine Bild bleibt stehen, statt einer leeren Drive-Seite
+    if(vorab&&await vorab){
+      if(!dran())return;
+      const tx=document.getElementById('deskLbVorabText');if(tx)tx.textContent='nur das kleine Bild – das Original ist gerade nicht erreichbar';
+      return;
+    }
+    if(!dran())return;
   }
   const _fbId=f.editedDriveId||f.driveId;
   const fallback=(_fbId?'https://drive.google.com/file/d/'+_fbId+'/view':f.url||'');
@@ -39471,7 +39844,11 @@ function _pfwGrossZeigenKern(){
   try{vid.pause();}catch(e){}
   vid.removeAttribute('src');vid.style.display=istVideo?'':'none';
   const mein=_pfwPos;
-  if(id)_fetchDesktopFotoBlob(id).then(function(u){if(mein!==_pfwPos)return;if(!u){img.alt='Bild nicht verfügbar';return;}if(istVideo)vid.src=u;else img.src=u;});
+  // bis das Original da ist, steht das kleine Bild schon in voller Größe da
+  const vorab=function(an){img.style.width=an?'100%':'';img.style.height=an?'100%':'';img.style.objectFit=an?'contain':'';};
+  let da=false;vorab(false);
+  if(id&&!istVideo&&typeof _fkHolen==='function'&&!_desktopFotoBlobCache.has(id))_fkHolen(id,800).then(function(k){return k||_fkHolen(id,400);}).then(function(k){if(k&&!da&&mein===_pfwPos){vorab(true);img.src=k;}});
+  if(id)_fetchDesktopFotoBlob(id).then(function(u){if(mein!==_pfwPos)return;da=true;if(!u){if(!img.getAttribute('src'))img.alt='Bild nicht verfügbar';return;}if(istVideo)vid.src=u;else{vorab(false);img.src=u;}});
   const auf=_lbInfoOffen();
   gr.classList.toggle('lb-info-offen',auf);
   _pfwInfoNurLesen=!!a.nurLesen;
@@ -57659,7 +58036,7 @@ const _PDW_CSS='html,body{margin:0;height:100%;overflow:hidden;background:#0d0d1
   +'.pdw-koerper{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden;}'
   +'.pdw-koerper iframe{width:100%;height:100%;border:none;background:#fff;}'
   +'.pdw-koerper img,.pdw-koerper video{max-width:100%;max-height:100%;object-fit:contain;}'
-  +'.pdw-text{width:100%;height:100%;box-sizing:border-box;overflow:auto;margin:0;padding:18px 22px;background:#141414;color:#e0e0e0;font-family:Consolas,monospace;font-size:13px;line-height:1.6;white-space:pre-wrap;}'
+  +'.pdw-text{width:100%;height:100%;box-sizing:border-box;overflow:auto;margin:0;padding:18px 22px;background:rgb(20,20,20);color:#e0e0e0;font-family:Consolas,monospace;font-size:13px;line-height:1.6;white-space:pre-wrap;}'
   +'.pdw-leer{padding:40px 20px;text-align:center;font-size:15px;line-height:1.6;color:#cbd5e1;}'
   +'.pdw-leer a{display:inline-block;margin-top:14px;padding:9px 20px;border-radius:8px;background:rgba(255,255,255,.18);color:#fff;font-size:14px;font-weight:600;text-decoration:none;}';
 // welche Sorte zeigt das Fenster? pdf · bild · video · text · datei (Word, Excel … – nur Herunterladen)
@@ -58007,6 +58384,7 @@ function _lbSchliessenWunsch(){
   closePreview();
 }
 function closePreview(){
+  if(typeof _deskFotoNr!=='undefined')_deskFotoNr++;   // ein noch ladendes Foto füllt das geschlossene Fenster nicht mehr
   _deskClosePannellum();deskDiscardDraw();
   try{const _v=document.getElementById('deskLbVideo');if(_v){_v.pause();_v.removeAttribute('src');_v.load();}}catch(e){}
   _lbZoomReset(); // Zoom zurücksetzen
@@ -79611,6 +79989,9 @@ function _pamFileMenuClose(){const m=document.getElementById('pamFileMenu');if(m
 async function _pamFotospeicherLeeren(){
   let anzahl = 0;
   try { anzahl = await DrivePhotoCache.anzahl(); } catch(e) {}
+  let klein = 0;   // die kleinen Kachelbilder liegen in einem eigenen Fach
+  try { if(typeof _fkAnzahl==='function')klein = await _fkAnzahl(); } catch(e) {}
+  anzahl += klein;
   if(!anzahl){ showToast('Der Fotospeicher ist bereits leer.','info',4000); return; }
 
   // Belegung nur als Hinweis: storage.estimate() misst die GESAMTE Herkunft,
@@ -79636,7 +80017,8 @@ async function _pamFotospeicherLeeren(){
     + 'Anmeldungen und Auftragsdaten bleiben unangetastet.');
   if(!ok) return;
 
-  const erfolg = await DrivePhotoCache.leeren();
+  let erfolg = await DrivePhotoCache.leeren();
+  if(klein && !(await _fkLeeren()))erfolg = false;
   showToast(erfolg
     ? ('🖼 Fotospeicher geleert – ' + anzahl + (anzahl===1?' Kopie':' Kopien') + ' entfernt.')
     : '⚠ Der Fotospeicher konnte nicht geleert werden.',
@@ -79720,8 +80102,14 @@ function pamAbmelden(){
        `pam_board_backup_v1` an – das ist KEIN Rückfall. Es enthält dann nur die
        leeren Standard-Spaltennamen (122 Zeichen, keine Boards, keine Aufträge),
        weil ohne Anmeldung nichts geladen wird. Wer das nachprüfen will: Länge
-       ansehen, nicht bloß die Existenz des Eintrags. */
-    location.reload();
+       ansehen, nicht bloß die Existenz des Eintrags.
+       Seit die Kopie im großen Speicher liegt, wird ein leerer Stand gar nicht mehr abgelegt. Das Löschen
+       dort braucht einen Augenblick und wird abgewartet, sonst käme das Neuladen ihm zuvor. */
+    if(typeof _pcSichLoeschen!=='function'){location.reload();return;}
+    _pcSichLoeschen().then(function(ok){
+      if(!ok)alert('Der Zugang ist entfernt, aber die lokale Kopie der Auftragsdaten ließ sich nicht löschen.\n\nBitte PAM schließen, neu öffnen und noch einmal abmelden.');
+      location.reload();
+    });
   };
 }
 
