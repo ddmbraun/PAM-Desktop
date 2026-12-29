@@ -8571,17 +8571,15 @@ body.pam-popup-mode #taskModalBox{position:fixed!important;inset:0!important;max
       <div class="drive-timer-bar-wrap"><div class="drive-timer-bar" id="driveTimerBar"></div></div>
     </div>
     </div>
-    <input type="file" id="_rollbackFileInput" accept=".html" style="display:none" onchange="_pamRollbackSelected(event)">
     <div class="leisten-gr mit-strich" style="position:relative;">
-      <button class="file-btn" id="pamFileMenuBtn" onclick="_pamFileMenuToggle(event)" title="Datei-Aktionen: Öffnen, Drive-Datei, Neue Datei, Download · App: Update, Version, Cache">&#128193; Datei ▾</button>
+      <button class="file-btn" id="pamFileMenuBtn" onclick="_pamFileMenuToggle(event)" title="Datei-Aktionen: Öffnen, Drive-Datei, Neue Datei, Download · App: Update, Cache">&#128193; Datei ▾</button>
       <div id="pamFileMenu" style="display:none;position:absolute;right:0;top:calc(100% + 4px);background:var(--bg2);border:1px solid var(--border);border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.3);z-index:3000;min-width:220px;padding:4px;">
-        <button class="pam-fmenu-item" onclick="_pamFileMenuClose();openExistingFile()">&#128194; Öffnen</button>
+        <button class="pam-fmenu-item" onclick="_pamFileMenuClose();openExistingFile()" title="workboard.json von diesem Rechner laden. Sie ersetzt alles, was jetzt in PAM steht – PAM fragt vorher nach.">&#128194; Öffnen</button>
         <button class="pam-fmenu-item" id="drivePickBtn" onclick="_pamFileMenuClose();_drivePickOtherFile()" title="Andere workboard.json aus Google Drive laden" style="display:none;">☁️ Drive-Datei</button>
-        <button class="pam-fmenu-item" onclick="_pamFileMenuClose();createNewFile()">&#43; Neue Datei</button>
+        <button class="pam-fmenu-item" onclick="_pamFileMenuClose();createNewFile()" title="Nur für ein leeres PAM. Solange deine Datei aus Google Drive offen ist, ist das gesperrt.">&#43; Neue Datei</button>
         <button class="pam-fmenu-item" onclick="_pamFileMenuClose();exportFallback()">&#8595; Download</button>
         <div style="height:1px;background:var(--border);margin:4px 2px;"></div>
         <button class="pam-fmenu-item" onclick="_pamFileMenuClose();pamForceSwUpdate()" title="App aktualisieren (Service Worker)">🔄 App aktualisieren</button>
-        <button class="pam-fmenu-item" onclick="_pamFileMenuClose();_pamVersionRollback()" title="HTML-Version zurücksetzen: Backup auswählen → als index.html herunterladen → zu GitHub hochladen">⏮ Version zurücksetzen</button>
         <button class="pam-fmenu-item" onclick="_pamFileMenuClose();pamAbmelden()" title="b650: Zugänge zu Drive, Gmail und Outlook aus diesem Browser entfernen, dazu die lokale Kopie der Auftragsdaten. In Drive wird nichts gelöscht.">&#128275; Abmelden</button>
         <div style="height:1px;background:var(--border);margin:4px 2px;"></div>
         <button class="pam-fmenu-item" onclick="_pamFileMenuClose();_pamFotospeicherLeeren()" title="b651: Zwischengespeicherte Foto-Kopien aus diesem Browser entfernen. In Google Drive wird NICHTS gelöscht – die Fotos werden beim nächsten Ansehen wieder geladen. Anmeldungen bleiben bestehen.">🖼 Fotospeicher leeren</button>
@@ -10826,7 +10824,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-29 · #1419'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-29-b1419) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-29 · #1421'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-29-b1421) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -19189,22 +19187,91 @@ function updateFileStatus(state,name,msg){
   document.getElementById('fileName').textContent=name;
   document.getElementById('fileMsg').textContent=msg;
 }
+// Speichert PAM gerade in die echte Datei (Google Drive oder Notbetrieb)? Dann landet alles, was hier geladen
+// wird, beim nächsten Speichern dort – egal, welche Datei auf dem Rechner ausgewählt wurde.
+function _pamEchteDateiOffen(){
+  return (typeof PAM_NOTBETRIEB!=='undefined'&&PAM_NOTBETRIEB)||!!gdriveFileId;
+}
+// Dasselbe, wenn die Verbindung gerade weg ist, dieser Browser die Datei in Drive aber kennt.
+function _pamEchteDateiBekannt(){
+  if(_pamEchteDateiOffen())return true;
+  try{const sf=JSON.parse(localStorage.getItem(PC_FILE_KEY)||'null');return !!(sf&&sf.id);}catch(e){return false;}
+}
+// Karten in einem Datenstand zählen; -1 = das ist keine PAM-Datei
+function _pamKartenZahl(d){
+  if(!d||typeof d!=='object'||Array.isArray(d))return -1;
+  const namen=Object.keys(d).filter(function(k){return k.charAt(0)!=='_'&&Array.isArray(d[k]);});
+  if(!namen.length)return -1;
+  return namen.reduce(function(n,k){return n+d[k].length;},0);
+}
+// Darf diese Datei geladen werden? Ohne echte Datei im Hintergrund immer, sonst nur nach ausdrücklichem Ja.
+async function _pamDateiLadenErlaubt(data,datei){
+  if(!_pamEchteDateiOffen())return true;
+  const neu=_pamKartenZahl(data);
+  if(neu<0){
+    showToast('⚠ „'+datei.name+'“ ist keine PAM-Datei – nichts geladen, deine Daten sind unverändert.','error',9000);
+    return false;
+  }
+  return await _pamDateiLadenFrage(datei,neu,_pamKartenZahl(boards));
+}
+function _pamDateiLadenFrage(datei,neu,jetzt){
+  return new Promise(function(fertig){
+    const wann=datei.lastModified?new Date(datei.lastModified).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}):'unbekannt';
+    const ziel=(typeof PAM_NOTBETRIEB!=='undefined'&&PAM_NOTBETRIEB)?'in deiner echten Datei auf diesem PC':'in Google Drive, also auch am Handy und an den anderen Rechnern';
+    const ov=document.createElement('div');
+    ov.id='_pamLadenFrage';
+    ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:99999;display:flex;align-items:center;justify-content:center;';
+    const box=document.createElement('div');
+    box.style.cssText='background:var(--bg2);border:3px solid #b91c1c;border-radius:14px;padding:26px;max-width:500px;width:92vw;max-height:92vh;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.5);';
+    box.innerHTML='<div style="font-size:17px;font-weight:800;color:var(--text);margin-bottom:12px;">⚠ Alle Daten in PAM ersetzen?</div>'
+      +'<div style="font-size:14px;color:var(--text);line-height:1.6;">'
+      +'Diese Datei ersetzt <b>alles</b>, was jetzt in PAM steht. Mit dem nächsten Speichern gilt das auch '+ziel+'.'
+      +'<div style="margin:14px 0;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--bg3);overflow-wrap:anywhere;">'
+      +'<b>Karten jetzt in PAM:</b> '+Math.max(0,jetzt)+'<br>'
+      +'<b>Karten in der Datei:</b> '+neu+'<br>'
+      +'<b>Datei:</b> '+_escHtml(datei.name)+', zuletzt geändert '+wann+'</div>'
+      +'Alles, was seitdem dazugekommen ist, fehlt danach. Sichere den jetzigen Stand vorher mit „Datei“ → „Download“.'
+      +'</div>'
+      +'<div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;margin-top:20px;">'
+      +'<button type="button" id="_ladenJa" style="padding:9px 16px;border-radius:8px;border:none;background:#b91c1c;color:#fff;font-weight:700;cursor:pointer;font-size:14px;">Ja, alles ersetzen</button>'
+      +'<button type="button" id="_ladenNein" style="padding:9px 16px;border-radius:8px;border:1px solid var(--border);background:var(--bg3);color:var(--text);font-weight:700;cursor:pointer;font-size:14px;">Abbrechen</button>'
+      +'</div>';
+    ov.appendChild(box);document.body.appendChild(ov);
+    const taste=function(e){if(e.key==='Escape'){e.preventDefault();e.stopPropagation();ende(false);}};
+    const ende=function(ja){document.removeEventListener('keydown',taste,true);ov.remove();fertig(ja);};
+    document.addEventListener('keydown',taste,true);
+    box.querySelector('#_ladenJa').onclick=function(){ende(true);};
+    box.querySelector('#_ladenNein').onclick=function(){ende(false);};
+    box.querySelector('#_ladenNein').focus();
+  });
+}
 async function openExistingFile(){
   closeStartModal();
   if(!hasFileAPI){fallbackImport();return;}
   try{
-    [fileHandle]=await window.showOpenFilePicker({types:[{description:'Workboard JSON',accept:{'application/json':['.json']}}]});
-    const file=await fileHandle.getFile();
-    loadFromObject(JSON.parse(await file.text()));
-    updateFileStatus('ok',file.name,'✓ Geladen');
+    const [gewaehlt]=await window.showOpenFilePicker({types:[{description:'Workboard JSON',accept:{'application/json':['.json']}}]});
+    const file=await gewaehlt.getFile();
+    const data=JSON.parse(await file.text());
+    if(!await _pamDateiLadenErlaubt(data,file))return;
+    const echte=_pamEchteDateiOffen();
+    if(!echte)fileHandle=gewaehlt; // sonst bleibt die ausgewählte Datei unberührt, gespeichert wird in die echte
+    loadFromObject(data);
+    if(echte)updateFileStatus('unsaved',file.name,'Geladen – mit der nächsten Änderung wird gespeichert');
+    else updateFileStatus('ok',file.name,'✓ Geladen');
     render();
   }catch(e){if(e.name!=='AbortError')alert('Fehler: '+e.message);}
 }
 async function createNewFile(){
+  if(_pamEchteDateiBekannt()){
+    showToast('⛔ „Neue Datei“ ist gesperrt: PAM arbeitet mit deiner echten Datei. Eine neue Datei würde sie mit Beispiel-Aufträgen überschreiben.','error',10000);
+    return;
+  }
   closeStartModal();
   if(!hasFileAPI){fallbackImport();return;}
   try{
-    fileHandle=await window.showSaveFilePicker({suggestedName:'workboard.json',types:[{description:'Workboard JSON',accept:{'application/json':['.json']}}]});
+    const gewaehlt=await window.showSaveFilePicker({suggestedName:'workboard.json',types:[{description:'Workboard JSON',accept:{'application/json':['.json']}}]});
+    if(_pamEchteDateiBekannt())return; // Drive hat sich verbunden, während das Dateifenster offen war
+    fileHandle=gewaehlt;
     seedData(); render(); await autoSave();
   }catch(e){if(e.name!=='AbortError')alert('Fehler: '+e.message);}
 }
@@ -19770,7 +19837,7 @@ function fallbackImport(){
   inp.onchange=e=>{
     const f=e.target.files[0];if(!f)return;
     const r=new FileReader();
-    r.onload=ev=>{try{loadFromObject(JSON.parse(ev.target.result));render();}catch(err){alert('Fehler: '+err.message);}};
+    r.onload=async ev=>{try{if(!await _pamDateiLadenErlaubt(JSON.parse(ev.target.result),f))return;loadFromObject(JSON.parse(ev.target.result));render();}catch(err){alert('Fehler: '+err.message);}};
     r.readAsText(f);
   };inp.click();
 }
@@ -79317,7 +79384,6 @@ async function _ztlSync(){
   }
   const tokOk=(typeof gdriveTokenValid==='function')?gdriveTokenValid():!!(typeof gdriveToken!=='undefined'&&gdriveToken);
   if(!tokOk)return;
-  if(!zettelFileId&&!_ztlZeilen.length)return;
   _ztlSyncLaeuft=true;
   try{
     if(!zettelFileId){
@@ -79329,6 +79395,9 @@ async function _ztlSync(){
       const d=await r.json();
       if(d.files&&d.files.length)zettelFileId=d.files[0].id;
     }
+    // Erst NACH der Suche aufhoeren: ein leeres Geraet muss die Zettel-Datei in Drive finden duerfen.
+    // Gibt es dort keine und hier keine Zeilen, wird nichts angelegt.
+    if(!zettelFileId&&!_ztlZeilen.length)return;
     let fern=[],fernRoh='[]';
     if(zettelFileId){
       const r=await fetch('https://www.googleapis.com/drive/v3/files/'+zettelFileId+'?alt=media&_='+Date.now(),
@@ -80493,41 +80562,6 @@ function pamForceSwUpdate(){
   } else {
     window.location.reload(true);
   }
-}
-// ── VERSION ROLLBACK ─────────────────────────────────────────────
-function _pamVersionRollback(){
-  let ov=document.createElement('div');
-  ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:9999;display:flex;align-items:center;justify-content:center;';
-  let box=document.createElement('div');
-  box.style.cssText='background:var(--bg2);border-radius:14px;padding:28px;max-width:480px;width:92vw;box-shadow:0 20px 60px rgba(0,0,0,.5);display:flex;flex-direction:column;gap:16px;';
-  box.innerHTML='<div style="font-size:16px;font-weight:700;color:var(--text);">⏮ Version zurücksetzen</div>'
-    +'<div style="font-size:13px;color:var(--text2);line-height:1.6;">'
-    +'1. W\u00e4hle eine Backup-Datei aus deinem Workboard-Ordner<br>'
-    +'2. Sie wird als <b>index.html</b> heruntergeladen<br>'
-    +'3. Lade diese Datei zu GitHub hoch (Datei ersetzen)<br>'
-    +'4. Klicke danach in der App auf \uD83D\uDD04 Update</div>'
-    +'<button onclick="document.getElementById(\'_rollbackFileInput\').click()" '
-    'style="padding:10px 20px;border-radius:8px;background:var(--accent);color:#fff;border:none;cursor:pointer;font-size:14px;font-weight:600;">\uD83D\uDCC2 Backup-Datei ausw\u00e4hlen</button>'
-    +'<button onclick="this.parentElement.parentElement.remove()" '
-    +'style="padding:8px;border-radius:8px;background:none;border:1px solid var(--border);color:var(--text2);cursor:pointer;font-size:13px;">Abbrechen</button>';
-  ov.appendChild(box);
-  ov.onclick=function(e){if(e.target===ov)ov.remove();};
-  document.body.appendChild(ov);
-}
-function _pamRollbackSelected(evt){
-  let file=evt.target.files[0];if(!file)return;
-  evt.target.value='';
-  let reader=new FileReader();
-  reader.onload=function(e){
-    let blob=new Blob([e.target.result],{type:'text/html'});
-    let a=document.createElement('a');
-    a.href=URL.createObjectURL(blob);
-    a.download='index.html';
-    a.click();
-    setTimeout(function(){URL.revokeObjectURL(a.href);},5000);
-    showToast('\u2705 index.html heruntergeladen \u2013 jetzt zu GitHub hochladen, dann \uD83D\uDD04 Update klicken','ok',8000);    document.querySelectorAll('[style*="z-index:9999"]').forEach(function(el){el.remove();});
-  };
-  reader.readAsText(file);
 }
 
 </script>
