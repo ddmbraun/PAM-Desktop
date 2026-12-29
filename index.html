@@ -10809,7 +10809,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-29 · #1414'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-29-b1414) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-29 · #1415'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-29-b1415) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -12585,6 +12585,43 @@ function _pamAbgReChange(cb){
   scheduleTaskFieldSave();
   // Kästchen „RE geschrieben“ von Hand umgeschaltet (Aufruf ohne Kästchen): ist ein Termin „RE schreiben bis“ noch offen, fragt PAM danach
   if(!cb&&typeof _pamBwHaken==='function')_pamBwHaken('re');
+}
+// ══ Haken „Abgearbeitet" vom Handy im offenen Fenster ═════════════════════════════════════
+// Das Handy kann den Haken auch setzen. Ist die Karte hier gerade offen, weiß das Kästchen davon nichts.
+// Darum gilt das Kästchen beim Speichern nur, wenn es HIER umgestellt wurde – sonst bleibt, was an der Karte steht.
+var _pamAbgBasis=false; // Stand des Kästchens beim Öffnen, nach dem letzten Einsammeln oder nach dem letzten Abgleich
+function _pamAbgMerken(){
+  const c=document.getElementById('taskAbgearbeitetCb');
+  _pamAbgBasis=!!(c&&c.checked);
+}
+// ⛔ Steht das Feld an der Karte noch gar nicht, bleibt es auch weg: ein neu geschriebenes „nein" gälte beim Abgleich
+//    als eigene Änderung und schlüge den Haken vom Handy.
+function _pamAbgEinsammeln(data,karte){
+  const c=document.getElementById('taskAbgearbeitetCb');
+  if(!c)return;
+  if(!!c.checked!==_pamAbgBasis){_pamAbgBasis=!!c.checked;return;} // hier umgestellt → das Kästchen gilt
+  if(!karte)return;
+  if('abgearbeitet' in karte)data.abgearbeitet=karte.abgearbeitet;else delete data.abgearbeitet;
+}
+// Nach einem Abgleich: Kästchen auf den gemeinsamen Stand bringen, außer es wurde eben erst umgestellt.
+// ⛔ Der Vergleichsstand des Fensters bekommt den Wert aus DRIVE, nicht den zusammengeführten: scheitert das Hochladen,
+//    muss ein hier gesetzter Haken beim nächsten Versuch weiter als eigene Änderung gelten.
+function _pamAbgNachziehen(karte,drive){
+  if(!karte)return;
+  if(_taskModalSnapshot&&_taskModalSnapshot.id===karte.id){
+    for(const k of Object.keys(drive||{})){
+      const d=Array.isArray(drive[k])?drive[k].find(t=>t&&t.id===karte.id):null;
+      if(d){_taskModalSnapshot.abgearbeitet=d.abgearbeitet;break;}
+    }
+  }
+  const c=document.getElementById('taskAbgearbeitetCb');
+  if(!c)return;
+  const neu=!!karte.abgearbeitet,hier=!!c.checked!==_pamAbgBasis;
+  _pamAbgBasis=neu;
+  if(hier||!!c.checked===neu)return;
+  c.checked=neu;
+  if(!neu){_pamAbgFrageOffen=false;_pamAbgAusfOffen=false;} // Haken weg → die Fragen dazu auch
+  _pamAbgReZeichnen();
 }
 // ══ b1201: Frage „Karte ins Board Rechnungen verschieben?" (Wunsch Frank 14.10.2026) ═════
 // Erscheint nach dem Anhaken von „✅ Abgearbeitet". Drei Knöpfe: ↗ Verschieben (Board
@@ -15430,6 +15467,7 @@ function saveTaskData(){
     standortErfasst:existingTask?.standortErfasst||'',
     zusammengefuehrtMit:existingTask?.zusammengefuehrtMit||''
   };
+  if(typeof _pamAbgEinsammeln==='function')_pamAbgEinsammeln(data,existingTask); // der Haken vom Handy bleibt, solange hier niemand umgestellt hat
   /* 🔴 b717 – DATENVERLUST-REPARATUR (Befund Frank 19.08.: Dachplan-Pins verschwunden).
      `data` oben ist eine feste Liste von Feldern aus der Eingabemaske. Bis b716 wurde die
      bestehende Aufgabe damit ERSETZT (`boards[…][idx]=data`) – jedes Feld, das nicht auf
@@ -18630,6 +18668,8 @@ async function gdriveSaveData() {
                 try{taskCheckliste=JSON.parse(JSON.stringify(refreshed.checkliste||[]));}catch(e){console.warn('[PAM]',e);}
                 // b1193: Dachzugang-Arbeitskopie ebenfalls nachziehen (sonst schreibt der nächste Tastendruck den Handy-Stand weg); neu zeichnen nur bei Änderung (Cursor)
                 try{const _dzNeu=JSON.parse(JSON.stringify(refreshed.dachzugang||[]));if(JSON.stringify(_dzNeu)!==JSON.stringify(taskDachzugang||[])){taskDachzugang=_dzNeu;if(typeof renderDachzugang==='function')renderDachzugang();}}catch(e){console.warn('[PAM]',e);}
+                // Haken „Abgearbeitet" vom Handy: Kästchen im offenen Fenster nachziehen
+                try{if(typeof _pamAbgNachziehen==='function')_pamAbgNachziehen(refreshed,remote);}catch(e){console.warn('[PAM]',e);}
                 try{if(typeof renderZeiterfassung==='function')renderZeiterfassung();}catch(e){console.warn('[PAM]',e);}
                 try{if(typeof renderAusserhausTermine==='function')renderAusserhausTermine();}catch(e){console.warn('[PAM]',e);}
                 try{if(typeof renderTaskNotizen==='function')renderTaskNotizen();}catch(e){console.warn('[PAM]',e);}
@@ -77492,6 +77532,7 @@ function openEditTaskModal(id){
   const _besiCb=document.getElementById('taskBesichtigungOffenCb');if(_besiCb)_besiCb.checked=!!(task.besichtigungOffen);
   const _ausfCb=document.getElementById('taskInAusfuehrungCb');if(_ausfCb)_ausfCb.checked=!!(task.inAusfuehrung); // b863
   const _abgCb=document.getElementById('taskAbgearbeitetCb');if(_abgCb)_abgCb.checked=!!(task.abgearbeitet); // b1200
+  if(typeof _pamAbgMerken==='function')_pamAbgMerken();
   const _reCb=document.getElementById('taskReGeschriebenCb');if(_reCb)_reCb.checked=!!(task.reGeschrieben); // b1200
   _pamAbgFrageOffen=false; // b1201: beim Öffnen nie fragen – nur direkt nach dem Anhaken
   _pamAbgAusfOffen=false; // b1242: die zweite Frage ebenso
