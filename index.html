@@ -7270,6 +7270,23 @@ body.dark .mv2-kurzinfo-box textarea::placeholder{color:#9A8A50;}
 .mv2-title-input:focus{border-bottom-color:var(--accent);background:rgba(108,99,255,0.04);}
 .mv2-title-input::placeholder{color:var(--text2);font-weight:400;font-size:calc(16px * var(--modal-scale,1));}
 .mv2-size-ctrl{display:flex;align-items:center;gap:5px;flex-shrink:0;}
+/* Schmales Fenster: Haben Angaben und Haken neben den Reglern keine 560 Breite mehr, rutschen die Regler in eine
+   eigene Zeile darunter. Sonst stapeln sich die Haken einzeln, und der Kopf nimmt das ganze Fenster ein. */
+.mv2-meta-row{flex-wrap:wrap;row-gap:4px;}
+.mv2-meta-fields{flex:1 1 560px;}
+.mv2-meta-row>.mv2-size-ctrl{margin-left:auto;flex-shrink:1;flex-wrap:wrap;justify-content:flex-end;}
+/* Knöpfe in schmalen Spalten: lieber eine zweite Zeile als abgeschnitten */
+.mv2-left #tNotizVerlaufSect>.mv2-section-label{container-type:inline-size;}
+@container (max-width:480px){
+  #tNotizVerlaufSect>.mv2-section-label>.mvl-badge{grid-column:3/-1;grid-row:2;flex-wrap:wrap;padding:0 8px 7px 10px;}
+  #tNotizVerlaufSect>.mv2-section-label>.mvl-badge>button{white-space:nowrap;}
+  #tNotizVerlaufSect>.mv2-section-label>.mvl-dot,#tNotizVerlaufSect>.mv2-section-label>.mvl-icon{grid-row:1/3;}
+  #tNotizVerlaufSect>.mv2-section-label>.mvl-text{grid-column:3/5;grid-row:1;}
+  #tNotizVerlaufSect>.mv2-section-label>.mv2-coll-arrow{grid-column:5;grid-row:1;}
+}
+.modal-timer-bar>div:first-child{flex-wrap:wrap;}
+#pamEmailBlock>.mv2-section-label{column-gap:3px!important;}
+#emAufEinenBlick>.em-right-lbl,#emAttachSection>.em-right-lbl,#pamEmailBlock>.mv2-section-label,#tTurnusSect>.mv2-section-label,#tTurnusSect .tu-add,.mv2-r-card>.mv2-section-label:has(>.mv2-popup-open-btn){flex-wrap:wrap;row-gap:4px;}
 .mv2-body{flex:1;overflow:hidden;display:flex;gap:0;min-height:0;}
 .mv2-left{flex:0 1 var(--mv2-left-w,62%);min-width:200px;overflow-y:auto;padding:14px 16px 14px 20px;border-right:1px solid var(--border);background:var(--modalbg);}
 .mv2-right{flex:1 1 0;min-width:180px;overflow-y:auto;padding:0 20px 14px 14px;scroll-padding-top:130px;background:var(--modalbg);}
@@ -10809,7 +10826,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-29 · #1418'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-29-b1418) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-29 · #1419'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-29-b1419) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -11736,6 +11753,7 @@ function _emFensterEinpassen(){
   box.style.maxWidth=s?'none':'';
   box.style.minWidth=(vw-_PAM_EM_RAND<520)?'0':''; // die Mindestbreite aus dem Stil passt sonst selbst nicht hinein
   _pamFixLageKlammern(box);
+  _emApplyPanelLayout(); // die drei Spalten teilen sich den neuen Platz
 }
 function _pamFensterEinpassen(){
   try{
@@ -77617,14 +77635,36 @@ function _emDeleteTask(){
 // den ganzen Rest füllte (oft 800–900 px). Auf drei Spalten angewandt hätte das die neue
 // Vorschau beim ersten Öffnen auf einen Streifen zusammengedrückt.
 const _EM_COL_KEY='pam_em_col_widths_v3';
+// Platz für die drei Spalten verteilen. liste/mitte = gemerkte Breiten (0 = zugeklappt), vorschau = offen?
+// Reicht der Platz, bleibt alles wie gemerkt. Sonst werden alle im selben Verhältnis schmaler; die Mitte
+// behält dabei möglichst 260, weil dort die Felder und Knöpfe stehen. Den Rest bekommt die Vorschau.
+const _EM_VORSCHAU_WUNSCH=520, _EM_MITTE_MIN=260;
+function _emSpaltenTeilen(platz,liste,mitte,vorschau){
+  const v=vorschau?_EM_VORSCHAU_WUNSCH:0, summe=liste+mitte+v;
+  if(!(platz>0)||summe<=platz)return{liste:liste,mitte:mitte,eng:false};
+  let m=mitte*platz/summe;
+  const mMin=Math.min(mitte,_EM_MITTE_MIN,platz*0.45);
+  if(m<mMin)m=mMin;
+  const l=(liste+v>0)?liste*(platz-m)/(liste+v):0;
+  return{liste:Math.floor(l),mitte:Math.floor(m),eng:true};
+}
 const _EM_MODAL_KEY='pam_em_modal_size_v1'; // #380: Fenstergröße des E-Mail-Modals merken
-function _emSaveColWidths(){
+// Mit zielId: nur diese Spalte wurde gezogen, von startW auf istW. Ist sie gerade nur eingepasst, wächst oder
+// schrumpft ihre gemerkte Breite im selben Verhältnis; die andere Spalte bleibt, wie sie gemerkt ist.
+function _emSaveColWidths(zielId,startW,istW){
   try{
     let ml=document.getElementById('emMailList');
     let rpp=document.getElementById('emRightPanel');
     // b570: Breite einer ZUGEKLAPPTEN Spalte ist 0 – die darf den gemerkten Wert nicht
     // überschreiben, sonst steht die Spalte nach dem Aufklappen wieder auf Standardbreite.
     let alt={};try{alt=JSON.parse(localStorage.getItem(_EM_COL_KEY)||'{}')||{};}catch(e){alt={};}
+    if(zielId){
+      if(!(startW>0)||Math.abs(istW-startW)<1)return;
+      const k=zielId==='emMailList'?'ml':'rp', max=k==='ml'?600:700, wunsch=alt[k]||(k==='ml'?320:300);
+      alt[k]=Math.round(startW<wunsch-1?Math.min(max,wunsch*istW/startW):istW);
+      localStorage.setItem(_EM_COL_KEY,JSON.stringify(alt));
+      return;
+    }
     let w={
       ml:(ml&&!ml.classList.contains('collapsed'))?ml.offsetWidth:(alt.ml||0),
       rp:(rpp&&!rpp.classList.contains('collapsed'))?rpp.offsetWidth:(alt.rp||0)
@@ -77632,10 +77672,17 @@ function _emSaveColWidths(){
     localStorage.setItem(_EM_COL_KEY,JSON.stringify(w));
   }catch(e){}
 }
+// Breite, die sich die offenen Spalten teilen (ohne die Ziehgriffe). 0 = Fenster ist noch nicht zu sehen.
+function _emSpaltenPlatz(){
+  const ml=document.getElementById('emMailList'), b=ml&&ml.parentElement;
+  if(!b||!b.clientWidth)return 0;
+  let p=b.clientWidth;
+  ['emResizer1','emResizer2'].forEach(function(id){const r=document.getElementById(id);if(r)p-=r.offsetWidth;});
+  return p;
+}
 function _emRestoreColWidths(){
   try{
-    let w=JSON.parse(localStorage.getItem(_EM_COL_KEY)||'null');
-    if(!w)return;
+    let w=JSON.parse(localStorage.getItem(_EM_COL_KEY)||'null')||{};
     let ml=document.getElementById('emMailList');
     // Fix #311: minWidth bleibt beim CSS-Wert, damit der Text beim Zusammenschieben
     // umbricht statt abgeschnitten zu werden.
@@ -77645,9 +77692,17 @@ function _emRestoreColWidths(){
     // Eine INLINE-Breite schlägt die .collapsed-Regel. Wurde sie auch auf eine zugeklappte
     // Spalte geschrieben, blieb dort ein unsichtbarer, aber volle Breite belegender Block
     // stehen – genau die Falle aus #382. Zugeklappte Spalten deshalb überspringen.
-    if(ml&&w.ml>100&&!ml.classList.contains('collapsed')){ml.style.width=w.ml+'px';ml.style.flex='none';}
     let rpp=document.getElementById('emRightPanel');
-    if(rpp&&w.rp>150&&!rpp.classList.contains('collapsed')){rpp.style.width=w.rp+'px';rpp.style.flex='none';}
+    const vp=document.getElementById('emReadingPane');
+    const mlAuf=!!ml&&!ml.classList.contains('collapsed'), rpAuf=!!rpp&&!rpp.classList.contains('collapsed'), vpAuf=!!vp&&!vp.classList.contains('collapsed');
+    const z=(rpp&&parseFloat(rpp.style.zoom))||1; // die Mitte kann verkleinert dargestellt sein
+    const g=_emSpaltenTeilen(_emSpaltenPlatz(),mlAuf?(w.ml>100?w.ml:320):0,rpAuf?(w.rp>150?w.rp:300)*z:0,vpAuf);
+    // Eingepasst müssen auch die Mindestbreiten aus dem Stil nachgeben, sonst ragt wieder etwas hinaus.
+    if(ml)ml.style.minWidth=(g.eng&&mlAuf)?'0':'';
+    if(rpp)rpp.style.minWidth=(g.eng&&rpAuf)?'0':'';
+    if(vp)vp.style.minWidth=(g.eng&&vpAuf)?'0':'';
+    if(mlAuf&&(g.eng||w.ml>100)){ml.style.width=g.liste+'px';ml.style.flex='none';}
+    if(rpAuf&&(g.eng||w.rp>150)){rpp.style.width=(g.mitte/z)+'px';rpp.style.flex='none';}
   }catch(e){}
 }
 
@@ -77677,9 +77732,13 @@ function _initEmailResizers(){
     rz.addEventListener('pointerdown',function(e){
       e.preventDefault();rz.setPointerCapture(e.pointerId);rz.classList.add('dragging');
       let el=document.getElementById(zielId);
-      let startX=e.clientX,startW=el?el.offsetWidth:minW;
-      function onMove(ev){if(!el)return;let nw=Math.max(minW,Math.min(maxW,startW+(ev.clientX-startX)));el.style.width=nw+'px';el.style.flex='none';}
-      function onUp(){rz.classList.remove('dragging');_emSaveColWidths();rz.removeEventListener('pointermove',onMove);rz.removeEventListener('pointerup',onUp);}
+      let startX=e.clientX,startW=el?el.offsetWidth:minW,istW=startW;
+      // Die Spalten rechts davon behalten einen Rest, damit beim Ziehen nichts hinausrutscht.
+      const andere=document.getElementById(zielId==='emMailList'?'emRightPanel':'emMailList');
+      const frei=(_emSpaltenPlatz()-(andere?andere.getBoundingClientRect().width:0)-120)/((el&&parseFloat(el.style.zoom))||1);
+      const min=Math.min(minW,startW),max=Math.max(min,Math.min(maxW,frei));
+      function onMove(ev){if(!el)return;istW=Math.max(min,Math.min(max,startW+(ev.clientX-startX)));el.style.width=istW+'px';el.style.flex='none';}
+      function onUp(){rz.classList.remove('dragging');_emSaveColWidths(zielId,startW,istW);rz.removeEventListener('pointermove',onMove);rz.removeEventListener('pointerup',onUp);}
       rz.addEventListener('pointermove',onMove);rz.addEventListener('pointerup',onUp);
     });
   }
@@ -77743,6 +77802,7 @@ function _initEmailResizers(){
         modal.style.setProperty('--modal-scale',scale.toFixed(2));
         const rp=document.getElementById('emRightPanel');
         if(rp&&!rp.classList.contains('collapsed')){rp.style.zoom=scale.toFixed(2);rp.style.minHeight='100%';}
+        _emApplyPanelLayout();
       }
       function onUp(){
         // #380: Größe merken – nur was wirklich gezogen wurde
