@@ -10809,7 +10809,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-29 · #1415'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-29-b1415) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-29 · #1416'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-29-b1416) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -12622,6 +12622,221 @@ function _pamAbgNachziehen(karte,drive){
   c.checked=neu;
   if(!neu){_pamAbgFrageOffen=false;_pamAbgAusfOffen=false;} // Haken weg → die Fragen dazu auch
   _pamAbgReZeichnen();
+}
+// ══ Alle übrigen Felder des offenen Fensters: es gilt nur, was HIER geändert wurde ════════════════
+// Dieselbe Regel wie beim Haken darüber. Beim Öffnen merkt sich PAM, was im Fenster steht. Beim Speichern gilt ein
+// Feld nur, wenn es seitdem hier geändert wurde – sonst bleibt, was an der Karte steht (dort kann inzwischen ein neuer
+// Stand vom Handy liegen). Nach einem Abgleich zeigt das Fenster den gemeinsamen Stand, außer wo gerade getippt wird.
+// ⛔ Wird saveTaskData um ein Feld aus der Eingabemaske erweitert, gehört es auch in eine dieser drei Listen.
+const _PAM_FELD_TEXT={title:'taskTitleInput',desc:'taskDescInput',kurzinfo:'taskKurzinfoInput',owner:'taskOwnerInput',due:'taskDueInput',
+  status:'taskStatusInput',ampel:'taskAmpelInput','ausführungsdatum':'taskAusfInput',ausfuehrungstermin:'taskAusfTerminInput',
+  aktivitaet:'taskAktivitaetInput',anfrageEingangDatum:'taskAnfrageEingangDatum',auftragVomDatum:'taskAuftragVomDatum',ortstermin:'taskOrtsterminInput',
+  tags:'taskTagsInput',source:'taskSourceInput',repNr:'taskRepNr',kundenNr:'taskKundenNr',ihrZeichen:'taskIhrZeichen',
+  aufgabenstellung:'taskAufgabenstellung',hausverwaltung:'tHV',rechnungsanschrift:'tRaText','rechnungsanschriftManuell':'tRaManuell',
+  adresse:'tAdr',sbPdfOrdner:'tSbPdfOrdner',schadensbild:'tSch',gdriveOrdner:'tGDOrdner',gmAkte:'tGmAkte',gmAkteFolderId:'tGmAkteFolderId',
+  gdrive:'tGD',nas:'tNAS',emailOrdner:'tEmailOrdner',dokOrdner:'tDokOrdner',emailSender:'taskEmailSenderInput'};
+const _PAM_FELD_HAKEN={auftragPlanen:'taskAuftragPlanen',anrufOffen:'taskAnrufOffenCb',mobilAusblenden:'taskMobilAusblendenCb',
+  besichtigungOffen:'taskBesichtigungOffenCb',inAusfuehrung:'taskInAusfuehrungCb',reGeschrieben:'taskReGeschriebenCb',hvKarteAus:'tHvKarteAus'};
+// zeilen: beide Seiten geändert → Zeile für Zeile zusammenführen · orte: solange dort der Cursor steht, nicht neu zeichnen
+// tipp: Eingabezeilen, in denen schon etwas Halbfertiges stehen kann – auch dann nicht neu zeichnen
+const _PAM_FELD_LISTE={
+  kontakte:{lesen:function(){return getKontaktePTP();},setzen:function(l){renderKontaktePTP(l);},orte:['tKontakteContainer'],zeilen:true},
+  materialGeplant:{lesen:function(){return taskBaudokuMaterial;},setzen:function(l){taskBaudokuMaterial=l;},neu:'planung',orte:['tBaudokuBody','tBdMatPopup'],tipp:['bdMatNameInp','bdPerNameInp','bdMaschInp'],zeilen:true},
+  baudokuMaschinen:{lesen:function(){return taskBaudokuMaschinen;},setzen:function(l){taskBaudokuMaschinen=l;},neu:'planung',orte:['tBaudokuBody','tBdMatPopup'],tipp:['bdMatNameInp','bdPerNameInp','bdMaschInp'],zeilen:true},
+  baudokuPersonalListe:{lesen:function(){return taskBaudokuPersonalListe;},setzen:function(l){taskBaudokuPersonalListe=l;},neu:'planung',orte:['tBaudokuBody','tBdMatPopup'],tipp:['bdMatNameInp','bdPerNameInp','bdMaschInp'],zeilen:true},
+  aufgaben:{lesen:function(){return taskAufgaben;},setzen:function(l){taskAufgaben=l;l.forEach(function(a){if(a&&typeof a.id==='number'&&a.id>=_aufgabenIdCnt)_aufgabenIdCnt=a.id+1;});},neu:'aufgaben',orte:['aufgabenList']},
+  freieTermine:{lesen:function(){return taskFreieTermine;},setzen:function(l){taskFreieTermine=l;l.forEach(function(f){if(f&&typeof f.id==='number'&&f.id>=_freiTermIdCnt)_freiTermIdCnt=f.id+1;});},neu:'freie',orte:['freieTermineList']},
+  einsaetze:{lesen:function(){return taskEinsaetze;},setzen:function(l){taskEinsaetze=l;},neu:'einsaetze',orte:['tEinsaetzeBody']},
+  einsaetzeInfo:{lesen:function(){return !!taskEinsaetzeInfo;},setzen:function(w){taskEinsaetzeInfo=!!w;},neu:'einsaetze',orte:['tEinsaetzeBody'],janein:true},
+  gmailLinks:{lesen:function(){return taskGmailLinks;},setzen:function(l){taskGmailLinks=l;},neu:'gmail',orte:['gmailLinkList']},
+  emailOriginals:{lesen:function(){return taskEmailOriginals;},setzen:function(l){taskEmailOriginals=l;},neu:'mails',orte:[]},
+  emailPdfs:{lesen:function(){return taskEmailPdfs;},setzen:function(l){taskEmailPdfs=l;},neu:'mails',orte:[]}
+};
+// Stand des Fensters: w = was im Feld stand, k = was dabei an der Karte stand (null = Fenster zeigt noch nicht alles von der Karte)
+var _pamFeldBasis=null;
+function _pamFeldNamen(){return Object.keys(_PAM_FELD_TEXT).concat(Object.keys(_PAM_FELD_HAKEN),Object.keys(_PAM_FELD_LISTE));}
+function _pamFeldLeer(w){return w==null||w===''||w===false||(Array.isArray(w)&&!w.length);}
+function _pamFeldFenster(k){
+  if(_PAM_FELD_LISTE[k])return JSON.stringify(_PAM_FELD_LISTE[k].lesen());
+  if(_PAM_FELD_HAKEN[k]){const c=document.getElementById(_PAM_FELD_HAKEN[k]);return c?(c.checked?'1':''):undefined;}
+  const e=document.getElementById(_PAM_FELD_TEXT[k]);
+  return e?String(e.value||''):undefined;
+}
+// Ein Kontakt in genau der Form, in der ihn das Fenster zurückgibt (getKontaktePTP) – nur zum Vergleichen
+function _pamKontaktForm(l){
+  const t=function(x){return String(x||'').trim();};
+  return (Array.isArray(l)?l:[]).filter(Boolean).map(function(k){
+    const r=t(k.rolle)||'sonstiges';
+    return {rolle:r,name:t(k.name),tel:t(k.tel),tel2:t(k.tel2),email:t(k.email),ansprechpartner:t(k.ansprechpartner),strasse:t(k.strasse),plz:t(k.plz),ort:t(k.ort),
+      lage:(r==='mieter'||r==='eigentuemer')?t(k.lage):'',anrufKontakt:!!k.anrufKontakt,wohntImObjekt:r==='eigentuemer'&&!!k.wohntImObjekt};
+  }).filter(function(k){return k.name||k.tel||k.tel2||k.email||k.ansprechpartner||k.strasse||k.plz||k.ort;});
+}
+// So sieht der Wert der Karte im Fenster aus (dieselben Regeln wie beim Öffnen)
+function _pamFeldAnzeige(k,karte){
+  const v=karte[k],f=_PAM_FELD_LISTE[k];
+  if(k==='kontakte')return JSON.stringify(_pamKontaktForm(v));
+  if(f)return JSON.stringify(f.janein?!!v:(Array.isArray(v)?v:[]));
+  if(_PAM_FELD_HAKEN[k]||k==='rechnungsanschriftManuell')return v?'1':'';
+  if(k==='title')return String(v||'').replace(/_+/g,' ').replace(/\s+/g,' ').trim();
+  if(k==='tags')return (Array.isArray(v)?v:[]).join(', ');
+  return String(v||(k==='owner'?'Braun':k==='ampel'?'grün':''));
+}
+// Beim Öffnen, NACHDEM alle Felder gefüllt sind: das Füllen selbst ist keine Änderung von Hand.
+function _pamFelderMerken(karte){
+  const b={id:karte.id,w:{},k:{}};
+  _pamFeldNamen().forEach(function(k){b.w[k]=_pamFeldFenster(k);b.k[k]=JSON.stringify(karte[k]);});
+  _pamFeldBasis=b;
+}
+// Was PAM selbst einträgt (Standard-Ordner, Zuständig, leere Felder, die an der Karte noch fehlen), wird gespeichert wie
+// bisher, zählt beim Abgleich aber nicht als eigene Änderung – sonst schlüge es den echten Wert vom Handy.
+function _pamFeldVonSelbst(id,werte){
+  if(!Object.keys(werte).length)return;
+  const w=JSON.stringify(werte);
+  if(_taskModalSnapshot&&_taskModalSnapshot.id===id)Object.assign(_taskModalSnapshot,JSON.parse(w));
+  if(typeof _pamDriveSnapshot==='undefined'||!_pamDriveSnapshot||!_pamDriveSnapshot.has(id))return;
+  try{_pamDriveSnapshot.set(id,JSON.stringify(Object.assign(JSON.parse(_pamDriveSnapshot.get(id)),JSON.parse(w))));}catch(e){console.warn('[PAM]',e);}
+}
+// ⛔ Steht ein leeres Feld an der Karte noch gar nicht, bleibt es auch weg (Grund wie beim Haken „Abgearbeitet").
+function _pamFelderEinsammeln(data,karte){
+  const b=_pamFeldBasis;
+  if(!karte||!b||b.id!==data.id){ // neue Karte: alles aus dem Fenster gilt
+    _pamFelderMerken(data);
+    return;
+  }
+  const namen=_pamFeldNamen(),selbst={};
+  // Felder ohne Eingabemaske (Skizzen, Standort, Links, Wetter …): fehlen sie an der Karte, legt saveTaskData sie leer an
+  Object.keys(data).forEach(function(k){
+    if(!(k in karte)&&data[k]!==undefined&&_pamFeldLeer(data[k])&&k!=='abgearbeitet'&&namen.indexOf(k)<0)selbst[k]=data[k];
+  });
+  namen.forEach(function(k){
+    const jetzt=_pamFeldFenster(k),f=_PAM_FELD_LISTE[k];
+    if(jetzt!==b.w[k]){ // hier geändert → das Fenster gilt
+      if(f&&f.zeilen)data[k]=_pamZeilenDrei(karte[k],data[k],JSON.parse(b.w[k]||'[]'))||data[k];
+      b.w[k]=jetzt;
+      b.k[k]=JSON.stringify(data[k]);
+      if(f&&f.zeilen&&b.k[k]!==jetzt)b.k[k]=null;
+      return;
+    }
+    if(JSON.stringify(karte[k])===b.k[k]&&_pamFeldLeer(karte[k])&&!_pamFeldLeer(data[k])){selbst[k]=data[k];return;}
+    if(k in karte)data[k]=JSON.parse(JSON.stringify(karte[k]===undefined?null:karte[k]));
+    else if(k!=='status')delete data[k];
+  });
+  _pamFeldVonSelbst(data.id,selbst);
+}
+// Zeilen ohne feste Nummer an ihrem Namen wiedererkennen; gleiche Namen werden durchgezählt, damit keine Zeile verschwindet.
+function _pamZeilenDrei(drueben,hier,basis){
+  const nr=new Map();
+  const listen=[drueben,hier,basis].map(function(l){
+    const n={};
+    return (Array.isArray(l)?l:[]).filter(function(x){return x!=null;}).map(function(x){
+      const z=(typeof x==='object')?x:{_text:x};
+      const name=(typeof x==='object')?((x.rolle?x.rolle+'|':'')+(x.name||'')):String(x);
+      n[name]=(n[name]||0)+1;nr.set(z,name+'#'+n[name]);
+      return z;
+    });
+  });
+  const aus=_liste3Wege(listen[0],listen[1],listen[2],function(x){return nr.get(x)||'';});
+  return aus?aus.map(function(x){return JSON.parse(JSON.stringify(('_text' in x)?x._text:x));}):null;
+}
+// Beim Abgleich: Material, Maschinen und Personal ebenso Zeile für Zeile (Kontakte laufen schon über _listeDreiAnwenden)
+function _pamZeilenAbgleich(basis,drueben,hier,ziel){
+  if(!basis||!drueben||!hier||!ziel)return;
+  ['materialGeplant','baudokuMaschinen','baudokuPersonalListe'].forEach(function(f){
+    if(!Array.isArray(hier[f])||JSON.stringify(hier[f])===JSON.stringify(basis[f]))return;
+    const n=_pamZeilenDrei(drueben[f],hier[f],basis[f]);
+    if(n)ziel[f]=n;
+  });
+}
+// Nach bestätigtem Hochladen ist genau dieser Stand der gemeinsame. Ohne das gälte eine längst hochgeladene Änderung
+// bis zum Schließen als „hier geändert" und schlüge jede spätere vom Handy. Auch eine eben neu angelegte Karte, die noch
+// offen ist, bekommt so ihren ersten Vergleichsstand.
+function _pamFensterStandOben(inhalt){
+  const id=(document.getElementById('taskId')||{}).value||'';
+  if(!id||(typeof _emOpen!=='undefined'&&_emOpen))return;
+  try{
+    const d=JSON.parse(inhalt);
+    for(const k of Object.keys(d)){
+      if(k.charAt(0)==='_'||!Array.isArray(d[k]))continue;
+      const t=d[k].find(function(x){return x&&x.id===id;});
+      if(t){_taskModalSnapshot=t;return;}
+    }
+  }catch(e){console.warn('[PAM]',e);}
+}
+// Steht der Cursor in diesem Bereich, oder ist dort etwas halb Eingetipptes?
+function _pamFeldBelegt(k){
+  const a=document.activeElement||null,f=_PAM_FELD_LISTE[k];
+  if(!f)return !!a&&a===document.getElementById(_PAM_FELD_TEXT[k]||_PAM_FELD_HAKEN[k]);
+  if(a&&f.orte.some(function(o){const e=document.getElementById(o);return !!(e&&e.contains&&e.contains(a));}))return true;
+  if((f.tipp||[]).some(function(o){const e=document.getElementById(o);return !!(e&&String(e.value||'').trim());}))return true;
+  if(k==='kontakte'){const c=document.getElementById('tKontakteContainer');if(c&&c.querySelectorAll&&c.querySelectorAll('.kontakt-entry').length>getKontaktePTP().length)return true;}
+  return false;
+}
+// Nach einem Abgleich das Fenster auf den gemeinsamen Stand bringen. Der Vergleichsstand bekommt den Wert aus DRIVE (Grund oben).
+function _pamFelderNachziehen(karte,drive){
+  if(!karte)return;
+  const namen=_pamFeldNamen();
+  if(_taskModalSnapshot&&_taskModalSnapshot.id===karte.id){
+    for(const bk of Object.keys(drive||{})){
+      const d=(bk.charAt(0)!=='_'&&Array.isArray(drive[bk]))?drive[bk].find(function(t){return t&&t.id===karte.id;}):null;
+      if(!d)continue;
+      _taskModalSnapshot=JSON.parse(JSON.stringify(d));
+      break;
+    }
+  }
+  const b=_pamFeldBasis;
+  if(!b||b.id!==karte.id)return;
+  const neu={};let felder=false,spaeter=false;
+  namen.forEach(function(k){
+    const kj=JSON.stringify(karte[k]);
+    if(kj===b.k[k])return;                         // an der Karte hat sich nichts getan
+    const jetzt=_pamFeldFenster(k);
+    if(jetzt===undefined||jetzt!==b.w[k])return;   // eben hier geändert → das nächste Speichern übernimmt es
+    const soll=_pamFeldAnzeige(k,karte);
+    if(soll===jetzt||soll===jetzt.trim()){b.k[k]=kj;return;}
+    if(_pamFeldBelegt(k)){spaeter=true;return;}
+    const f=_PAM_FELD_LISTE[k];
+    if(f){f.setzen(f.janein?!!karte[k]:JSON.parse(JSON.stringify(Array.isArray(karte[k])?karte[k]:[])));if(f.neu)neu[f.neu]=true;}
+    else if(_PAM_FELD_HAKEN[k]){document.getElementById(_PAM_FELD_HAKEN[k]).checked=!!karte[k];felder=true;}
+    else{
+      if(k==='status')_setTaskStatusSelect(soll);
+      else if(k==='kurzinfo')_kiSetzen(soll);
+      else document.getElementById(_PAM_FELD_TEXT[k]).value=soll;
+      if(k==='sbPdfOrdner'){const v=document.getElementById('tSbPdfOrdnerVerk');if(v)v.value=soll;}
+      if(k==='rechnungsanschrift'||k==='rechnungsanschriftManuell')neu.anschrift=true;
+      if(k==='gmAkte')neu.gm=true;
+      if(k==='emailSender')neu.absender=true;
+      felder=true;
+    }
+    b.w[k]=_pamFeldFenster(k);b.k[k]=kj;
+  });
+  const los=function(fn){try{fn();}catch(e){console.warn('[PAM]',e);}};
+  if(neu.planung)los(function(){renderBaudokuPlanung();});
+  if(neu.aufgaben)los(function(){renderAufgabenList();});
+  if(neu.freie)los(function(){renderFreieTermine();});
+  if(neu.einsaetze)los(function(){renderEinsaetze();});
+  if(neu.gmail)los(function(){renderGmailLinks();});
+  if(neu.mails)los(function(){renderEmailSection();});
+  if(neu.anschrift)los(function(){_raVorschauSetzen();});
+  if(neu.absender)los(function(){_renderSenderDisplay();});
+  if(neu.gm)los(function(){const h=document.getElementById('_hdrGmAkte');if(h){h.textContent=karte.gmAkte?'📂 GM '+_gmNr(karte.gmAkte):'';h.style.display=karte.gmAkte?'':'none';}});
+  if(felder){
+    los(function(){_updateAuftragPlanenChip();});
+    los(function(){_syncHdrAktCb();});
+    los(function(){_updateMapsBtn();});
+    los(function(){_updateHdrMeta();});
+    los(function(){_updateFotoOrdnerHint();});
+    los(function(){_updateDateFieldVis();});
+    los(function(){_pamAbgReZeichnen();});
+  }
+  // Ausgelassen, weil dort der Cursor steht: beim Verlassen des Feldes nachholen
+  const a=document.activeElement;
+  if(spaeter&&a&&a.addEventListener)a.addEventListener('blur',function(){
+    setTimeout(function(){
+      if((document.getElementById('taskId')||{}).value!==karte.id)return;
+      const t=findTaskById(karte.id);
+      if(t)_pamFelderNachziehen(t);
+    },0);
+  },{once:true});
 }
 // ══ b1201: Frage „Karte ins Board Rechnungen verschieben?" (Wunsch Frank 14.10.2026) ═════
 // Erscheint nach dem Anhaken von „✅ Abgearbeitet". Drei Knöpfe: ↗ Verschieben (Board
@@ -15467,6 +15682,7 @@ function saveTaskData(){
     standortErfasst:existingTask?.standortErfasst||'',
     zusammengefuehrtMit:existingTask?.zusammengefuehrtMit||''
   };
+  if(typeof _pamFelderEinsammeln==='function')_pamFelderEinsammeln(data,existingTask); // alle anderen Felder ebenso: nur was hier geändert wurde
   if(typeof _pamAbgEinsammeln==='function')_pamAbgEinsammeln(data,existingTask); // der Haken vom Handy bleibt, solange hier niemand umgestellt hat
   /* 🔴 b717 – DATENVERLUST-REPARATUR (Befund Frank 19.08.: Dachplan-Pins verschwunden).
      `data` oben ist eine feste Liste von Feldern aus der Eingabemaske. Bis b716 wurde die
@@ -18447,6 +18663,7 @@ async function gdriveSaveData() {
                   mergedTask.dachzugang=_mergeListeFenster(remoteTask,lt,_snap,'dachzugang',_LISTEN_KENNUNG.dachzugang,d=>((d.haus||'')+'|'+(d.text||'')+'|'+(d.done?'1':'0'))); // b1193
                   // b1036: die vier Listen je Eintrag dreiseitig (siehe _listeDreiAnwenden); typeof: Prüfsuiten führen diesen Block ausgeschnitten aus
                   if(typeof _listeDreiAnwenden==='function')_listeDreiAnwenden(modalTaskId,remoteTask,lt,mergedTask);
+                  if(typeof _pamZeilenAbgleich==='function')_pamZeilenAbgleich(_listenBasisTask(modalTaskId),remoteTask,lt,mergedTask);
                   // b722: Dachplan – NUR wenn er hier seit dem Öffnen wirklich geändert
                   // wurde (dann hat die Snapshot-Schleife oben die lokale Fassung gesetzt,
                   // erkennbar an der Referenz), wird mit dem Remote-Stand vereinigt statt
@@ -18534,6 +18751,7 @@ async function gdriveSaveData() {
                     }
                     // b1036: die vier Listen je Eintrag dreiseitig (siehe _listeDreiNachtragen) – am Handy Gelöschtes kommt nicht zurück
                     if(typeof _listeDreiNachtragen==='function')_listeDreiNachtragen(rt,lt,mt,_snapObj);
+                    if(typeof _pamZeilenAbgleich==='function')_pamZeilenAbgleich(_snapObj,rt,lt,mt);
                     // b1013: Uhr-Zeilen mit Löschvermerk herausnehmen (auch wenn nur drüben gelöscht wurde)
                     if(Array.isArray(mt.zeitGeloescht)&&typeof _zeitOhneGeloeschte==='function')mt.zeitEntries=_zeitOhneGeloeschte(mt.zeitEntries,mt.zeitGeloescht);
                     // ⚠ Lokal GELÖSCHTE Felder mitnehmen. Ohne das käme z.B. der
@@ -18670,6 +18888,7 @@ async function gdriveSaveData() {
                 try{const _dzNeu=JSON.parse(JSON.stringify(refreshed.dachzugang||[]));if(JSON.stringify(_dzNeu)!==JSON.stringify(taskDachzugang||[])){taskDachzugang=_dzNeu;if(typeof renderDachzugang==='function')renderDachzugang();}}catch(e){console.warn('[PAM]',e);}
                 // Haken „Abgearbeitet" vom Handy: Kästchen im offenen Fenster nachziehen
                 try{if(typeof _pamAbgNachziehen==='function')_pamAbgNachziehen(refreshed,remote);}catch(e){console.warn('[PAM]',e);}
+                try{if(typeof _pamFelderNachziehen==='function')_pamFelderNachziehen(refreshed,remote);}catch(e){console.warn('[PAM]',e);}
                 try{if(typeof renderZeiterfassung==='function')renderZeiterfassung();}catch(e){console.warn('[PAM]',e);}
                 try{if(typeof renderAusserhausTermine==='function')renderAusserhausTermine();}catch(e){console.warn('[PAM]',e);}
                 try{if(typeof renderTaskNotizen==='function')renderTaskNotizen();}catch(e){console.warn('[PAM]',e);}
@@ -18751,6 +18970,7 @@ async function gdriveSaveData() {
       //    Zeichen, und davon waren nur noch 7 frei. Dazwischengeschoben hätte diese eine
       //    Zeile eine fremde, völlig berechtigte Prüfung gesprengt. Hier oben steht sie
       //    gleichwertig: der Zweig ist schon der bestätigte Erfolgsfall (`if(r.ok)`).
+      if(typeof _pamFensterStandOben==='function')_pamFensterStandOben(content);
       if(typeof _pamSaveHierVermerken==='function')_pamSaveHierVermerken(); // b977: fürs gelbe Band, siehe _pamHandyHinweisText
       _savePending = false; // b637: Save bestätigt – beforeunload muss nicht mehr warnen
       _letzterStandHash = _pamStandHash(content); // b638: genau DIESER Stand liegt jetzt in Drive
@@ -77708,6 +77928,7 @@ function openEditTaskModal(id){
   const _gu=document.getElementById('newGmailLinkUrl');if(_gu)_gu.value='';
   const _gl=document.getElementById('newGmailLinkLabel');if(_gl)_gl.value='';
   _applyBoardType(_taskBoard);
+  if(typeof _pamFelderMerken==='function')_pamFelderMerken(task); // ⛔ erst hier: alle Felder sind gefüllt
   /* b820: Zeile "Gehoert zum Objekt" fuellen. Steht bewusst NACH _applyBoardType -
      jene entscheidet ueber ptp-immo-mode, und im Objektfenster ist die Zeile per CSS
      ausgeblendet. Die Anzeige liest vom Task-Objekt, nicht aus der Eingabemaske, ist
