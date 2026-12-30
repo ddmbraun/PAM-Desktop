@@ -8612,6 +8612,10 @@ body.dark #_pdfSendenOv{--ub-bg:#1b1e2b;--ub-fl:#272727;--ub-ze:#2b3042;--ub-sc:
 #_pdfSendenOv .ueb-z.deck>.l{cursor:pointer;}
 #_pdfSendenOv .ueb-z.deck>.f{padding:4px 8px;flex-wrap:wrap;gap:4px;}
 #_pdfSendenOv .ueb-z .rot{color:var(--ub-rt);}
+#_pdfSendenOv .ueb-z.aufg>.l{align-items:flex-start;}
+#_pdfSendenOv .ueb-atext{display:block;white-space:pre-line;}
+#_pdfSendenOv .ueb-atext.kurz{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;}
+#_pdfSendenOv .ueb-atext+.ueb-kn{margin-top:6px;}
 #_pdfSendenOv .ueb-zu{border-bottom:1px solid var(--ub-fe);background:var(--ub-ze);padding:5px 10px;font-size:13px;font-weight:700;}
 #_pdfSendenOv .ueb-dz{display:flex;gap:9px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--ub-fe);font-weight:600;cursor:pointer;}
 #_pdfSendenOv .ueb-dz:last-child{border-bottom:0;}
@@ -11095,7 +11099,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-30 · #1433'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-30-b1433) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-30 · #1434'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-30-b1434) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -38799,6 +38803,26 @@ function _uebMassLesen(){
   const zahl=function(v,min,vor){v=+v;return v>=min&&v<10000?Math.round(v):vor;};
   return {b:zahl(g&&g.b,_UEB_MASS.minB,_UEB_MASS.b),h:zahl(g&&g.h,_UEB_MASS.minH,_UEB_MASS.h)};
 }
+// Eingefügte Mails brechen nach rund 75 Zeichen um. Für die Anzeige wird daraus wieder Fließtext, am Auftrag ändert sich
+// nichts. Verbunden wird, wenn die Zeile voll war (das nächste Wort hätte nicht mehr gepasst) oder wenn sie lang ist und
+// die nächste klein weitergeht. Absätze, kurze Zeilen, Aufzählungen, Grüße und „Mieter: …“ bleiben eigene Zeilen.
+const _UEB_EIGENE_ZEILE=new RegExp('^(?:[-–—•·*▪◦‣>+✓☐□]|o\\s|[a-z]\\)'
+  +'|\\d{1,2}[.)](?!\\d|\\s*(?:OG|Obergeschoss|Etage|Stock|Jan|Feb|Mär|Apr|Mai|Jun|Jul|Aug|Sep|Okt|Nov|Dez))'
+  +'|(?:mit\\s+)?(?:freundlich|viele|best|lieb|herzlich|schön)\\S*\\s+gr(?:ü|ue)(?:ß|ss)|gru(?:ß|ss)(?:\\s|$)|mfg(?:\\s|$)|i\\.\\s?[AV]\\.)','i');
+function _uebFliessText(text){
+  const z=String(text||'').split(/\r\n?|\n/).map(function(s){return s.trim();});
+  const lang=z.map(function(s){return s.length;}).filter(function(l){return l<=100;}),max=Math.max.apply(null,[0].concat(lang));
+  // Die längste Zeile zeigt die Umbruch-Breite nur, wenn noch eine fast so lang ist.
+  const breite=(max>=50&&lang.filter(function(l){return l>=max-15;}).length>1)?max:Infinity;
+  return z.reduce(function(r,n,i){
+    if(!i)return n;
+    const a=z[i-1];
+    const eigen=!n||a.length<40||/:$/.test(a)||_UEB_EIGENE_ZEILE.test(n)||/^[A-ZÄÖÜ][^:]{1,25}:(?:\s|$)/.test(n);
+    const voll=a.length<=100&&a.length+1+n.split(/\s/)[0].length>breite;
+    if(eigen||!(voll||/^[a-zäöüß]/.test(n)))return r+'\n'+n;
+    return r+((/[a-zäöüß]-$/i.test(a)&&!/^(?:und|oder|bzw|sowie)/i.test(n))?'':' ')+n; // „E-Mail-“ + „Adresse“ ohne Lücke, „Vorder-“ + „und“ mit
+  },'');
+}
 // Ein fertiges PDF groß ansehen – im Blätter-Fenster der Formulare, abgelegt oder verschickt wird dabei nichts.
 // Es geht immer in diesem Fenster auf, auch wenn gerade ein Formular in seinem eigenen Fenster steht.
 function _pdfGrossAnsehen(bytes,name,titel){
@@ -38831,17 +38855,30 @@ function _openPdfSendenModus(taskId){
   // vw/vh-Maße durch den Zoom teilen, sonst wächst das Fenster über den Bildschirm hinaus.
   // Das Fenster ist nur so hoch wie sein Inhalt (Wunsch Frank 30.12.2026) und höchstens so hoch wie `_mass.h`.
   // Es wächst nach unten, die Oberkante bleibt stehen – sonst spränge es bei jedem Auf und Zu eines Bereichs.
+  // `_frei` ist die Höhe, wenn jemand über den Inhalt hinaus zieht. Sie gilt nur in diesem Fenster, bis es zugeht.
   const _z=Math.min(2,Math.max(0.7,(+(localStorage.getItem('pam_modal_scale_l')||100))/100));
   if(_z!==1)box.style.zoom=String(_z);
-  let _mass=_uebMassLesen();
+  let _mass=_uebMassLesen(),_frei=0;
   const _massAn=function(){
+    const hoch=Math.max(_mass.h,_frei),vh=(92/_z).toFixed(1)+'vh)';
     box.style.width='min('+_mass.b+'px,'+(96/_z).toFixed(1)+'vw)';
-    box.style.maxHeight='min('+_mass.h+'px,'+(92/_z).toFixed(1)+'vh)';
-    if(box.style.position!=='fixed')box.style.marginTop='max('+(4/_z).toFixed(1)+'vh,calc(('+(100/_z).toFixed(1)+'vh - '+_mass.h+'px)/2))';
+    box.style.maxHeight='min('+hoch+'px,'+vh;
+    box.style.minHeight=_frei?'min('+_frei+'px,'+vh:'';
+    if(box.style.position!=='fixed')box.style.marginTop='max('+(4/_z).toFixed(1)+'vh,calc(('+(100/_z).toFixed(1)+'vh - '+hoch+'px)/2))';
     box.classList.toggle('schmal',Math.min(_mass.b,window.innerWidth*0.96/_z)<_UEB_MASS.schmal);
   };
   _massAn();
-  // zurück in die Mitte – auch für „🧲 Fenster zurückholen“
+  // So hoch wäre das Fenster, wenn der ganze Inhalt hineinpasste. Beim Messen rutscht alles Gerollte nach oben, darum zurückstellen.
+  const _inhaltHoch=function(){
+    const rollt=Array.from(box.querySelectorAll('*')).filter(function(e){return e.scrollTop>0;}).map(function(e){return [e,e.scrollTop];});
+    const mn=box.style.minHeight,mx=box.style.maxHeight;
+    box.style.minHeight='';box.style.maxHeight='none';
+    const h=box.getBoundingClientRect().height/_z;
+    box.style.minHeight=mn;box.style.maxHeight=mx;
+    rollt.forEach(function(r){r[0].scrollTop=r[1];});
+    return h;
+  };
+  // zurück in die Mitte, die Größe bleibt – auch für „🧲 Fenster zurückholen“
   ov._inDieMitte=function(){
     box.style.position='';box.style.left='';box.style.top='';
     ov.style.alignItems='flex-start';ov.style.justifyContent='center';
@@ -38925,7 +38962,13 @@ function _openPdfSendenModus(taskId){
   // wird die Box aus der Flex-Mitte auf position:fixed umgestellt; Koordinaten durch den
   // CSS-Zoom teilen, weil left/top im gezoomten Maßstab interpretiert werden.
   hdr.style.cursor='move';
-  hdr.title='Zum Verschieben ziehen';
+  hdr.title='Zum Verschieben ziehen. Doppelklick: ganzes Fenster zurück ins Bild';
+  // Doppelklick auf Kopf oder Titel wie beim Auftragsfenster: zurück in die Mitte, wieder so hoch wie der Inhalt
+  hdr.addEventListener('dblclick',function(ev){
+    if(ev.target&&ev.target.closest&&ev.target.closest('button,a,input'))return;
+    _frei=0;
+    ov._inDieMitte();
+  });
   hdr.addEventListener('mousedown',function(ev){
     if(ev.target&&ev.target.closest&&ev.target.closest('button,a,input'))return;
     ev.preventDefault();
@@ -38940,8 +38983,10 @@ function _openPdfSendenModus(taskId){
     document.addEventListener('mouseup',up);
   });
 
-  // Ränder zum Ziehen, wie am Auftragsfenster. Größer als der Inhalt wird das Fenster dabei nie – gezogen wird die
-  // Höchsthöhe, sonst stünde unten wieder leere Fläche. Doppelklick auf einen Rand stellt die Vorgabe wieder her.
+  // Ränder zum Ziehen, wie am Auftragsfenster. Kleiner gezogen wird gemerkt. Über den Inhalt hinaus folgt der Rand der
+  // Maus auch, das gilt aber nur, bis die Übersicht zugeht (`_frei`) – gemerkt wird davon höchstens ein größerer Wert,
+  // nie ein kleinerer. Grenzen wie in `_massAn`, sonst spränge das Fenster beim Loslassen. Doppelklick auf einen Rand
+  // stellt die Vorgabe wieder her.
   let _zieht=false;
   ['l','r','o','u'].forEach(function(k){
     const quer=(k==='l'||k==='r'),g=document.createElement('div');
@@ -38961,37 +39006,43 @@ function _openPdfSendenModus(taskId){
       if(!zug.neu){
         if(Math.abs(dx)+Math.abs(dy)<4)return;
         _zieht=true;g.classList.add('zieht');_loesen();
+        if(!quer)zug.inhalt=_inhaltHoch();
       }
-      const grenze=function(v,min,max){return Math.max(min,Math.min(v,max));};
+      const ganz=quer?window.innerWidth*0.96:window.innerHeight*0.92;
+      const grenze=function(v,min,max){return Math.max(Math.min(min*_z,ganz),Math.min(v,max,ganz));};
       if(quer){
-        const b=k==='r'?grenze(zug.b+dx,_UEB_MASS.minB*_z,window.innerWidth-6-zug.l):grenze(zug.b-dx,_UEB_MASS.minB*_z,zug.l+zug.b-6);
+        const b=k==='r'?grenze(zug.b+dx,_UEB_MASS.minB,window.innerWidth-6-zug.l):grenze(zug.b-dx,_UEB_MASS.minB,zug.l+zug.b-6);
         box.style.width=(b/_z)+'px';
         if(k==='l')box.style.left=((zug.l+zug.b-b)/_z)+'px';
-        zug.neu={b:Math.round(b/_z)};
+        zug.neu={b:_pamWunschMass(Math.round(b/_z),_mass.b,ganz/_z)};
       }else{
-        const h=k==='u'?grenze(zug.h+dy,_UEB_MASS.minH*_z,window.innerHeight-6-zug.o):grenze(zug.h-dy,_UEB_MASS.minH*_z,zug.o+zug.h-6);
-        box.style.maxHeight=(h/_z)+'px';
+        const h=(k==='u'?grenze(zug.h+dy,_UEB_MASS.minH,window.innerHeight-6-zug.o):grenze(zug.h-dy,_UEB_MASS.minH,zug.o+zug.h-6))/_z;
+        const passt=h>zug.inhalt-1; // der ganze Inhalt ist zu sehen
+        box.style.maxHeight=h+'px';
+        box.style.minHeight=passt?h+'px':'';
         if(k==='o')box.style.top=((zug.o+zug.h-box.getBoundingClientRect().height)/_z)+'px';
-        zug.neu={h:Math.round(h/_z)};
+        zug.frei=h>zug.inhalt+1?Math.round(h):0;
+        zug.neu={h:!passt?_pamWunschMass(Math.round(h),_mass.h,ganz/_z):zug.inhalt>_mass.h?Math.max(_mass.h,Math.round(h)):_mass.h};
       }
     });
     const ende=function(e){
       if(!zug||e.pointerId!==zug.id)return;
-      const neu=zug.neu;
+      const neu=zug.neu,vorher=JSON.stringify(_mass);
+      if(neu&&!quer)_frei=zug.frei;
       zug=null;_zieht=false;
       g.classList.remove('zieht');
       try{g.releasePointerCapture(e.pointerId);}catch(err){}
       if(!neu)return;
       _mass=Object.assign({},_mass,neu);
       _massAn();
-      try{localStorage.setItem(_UEB_MASS_KEY,JSON.stringify(_mass));}catch(err){}
-      showToast('📌 Größe gemerkt','info',1400);
+      if(JSON.stringify(_mass)===vorher)return;
+      try{localStorage.setItem(_UEB_MASS_KEY,JSON.stringify(_mass));showToast('📌 Größe gemerkt','info',1400);}catch(err){}
     };
     g.addEventListener('pointerup',ende);
     g.addEventListener('pointercancel',ende);
     g.addEventListener('dblclick',function(){
       try{localStorage.removeItem(_UEB_MASS_KEY);}catch(err){}
-      _mass=_uebMassLesen();
+      _mass=_uebMassLesen();_frei=0;
       ov._inDieMitte();
     });
     box.appendChild(g);
@@ -39075,10 +39126,11 @@ function _openPdfSendenModus(taskId){
   const _next=_uebNaechsterTermin(_tl,_today);
   const _kn=(kontakte.find(function(k){return k.anrufKontakt&&k.tel;})||kontakte[0]||null);
   const _knNr=_kn&&_kn.tel?String(_kn.tel).replace(/[^0-9+]/g,''):'';
-  const _aufgText=String(t.aufgabenstellung||'').trim()||String(t.schadensbild||'').trim()||String(t.desc||'').trim();
+  const _aufgText=_uebFliessText(String(t.aufgabenstellung||'').trim()||String(t.schadensbild||'').trim()||String(t.desc||'').trim()); // nur für die Anzeige
   _linksHtml+='<div class="ueb-k ueb-lese">'+_kopfZ('👁','Auf einen Blick','')
     +_zeile('Nächster Termin',_next?(_e(_wtag(_next.datum)+_fD(_next.datum)+(_next.von?(', '+_next.von+(_next.bis?'–'+_next.bis:'')+' Uhr'):''))+'<br>'+_e(_next.was)):'keiner geplant')
-    +(_aufgText?_zeile('Aufgabe','<span style="white-space:pre-line;">'+_e(_aufgText)+'</span>'):'')
+    +(_aufgText?'<div class="ueb-z aufg"><span class="l">Aufgabe</span><span class="w"><span><span class="ueb-atext">'+_e(_aufgText)+'</span>'
+      +'<button type="button" class="ueb-kn" data-uebaufg="1" aria-expanded="false" style="display:none;">▾ Ganzen Text zeigen</button></span></span></div>':'')
     +(String(t.hausverwaltung||'').trim()?_zeile('Hausverwaltung',_e(String(t.hausverwaltung).trim())):'')
     +(_kn?_zeile('Ansprechpartner',_e(_kn.name||_kn.email||'')+(_kn.rolle?' <span style="font-weight:400;">&nbsp;('+_e(_kn.rolle)+')</span>':'')+(_kn.tel?((_kn.name||_kn.email)?'<br>':'')+_e(_kn.tel):''),
       _knNr?'<a class="ueb-kn" href="tel:'+_e(_knNr)+'" data-wahl-task="'+_e(t.id)+'" data-wahl-nr="'+_e(_kn.tel)+'" onclick="event.stopPropagation();if(typeof _pamWahlKlick===\'function\')_pamWahlKlick(this)">📞 Anrufen</a>':''):'')
@@ -39483,6 +39535,37 @@ function _openPdfSendenModus(taskId){
     box.classList.toggle('wahl',!!an);
     _uebR.scrollTop=0;_uebDiv.scrollTop=0;
     const li=_uebDiv.querySelector('.ueb-l');if(li)li.scrollTop=0;
+  }
+  // Lange Aufgabe: drei Zeilen und der Knopf „Ganzen Text zeigen“; bis fünf Zeilen steht alles da. Gekürzt ohne Leerzeilen,
+  // damit wirklich drei Zeilen Text zu sehen sind. Neu gemessen wird nur, wenn das Fenster seine Breite ändert – ein
+  // Rollbalken, der durch das Aufklappen selbst kommt, darf nichts auslösen, sonst flackert es.
+  const _aufgEl=_uebDiv.querySelector('.ueb-atext'),_aufgKn=_uebDiv.querySelector('[data-uebaufg]');
+  let _aufgAuf=false,_aufgBreite=0;
+  function _aufgZeig(){
+    _aufgEl.classList.remove('kurz');_aufgEl.textContent=_aufgText;
+    const zeilen=Math.round(_aufgEl.getBoundingClientRect().height/_z/parseFloat(getComputedStyle(_aufgEl).lineHeight));
+    const kurz=zeilen>5&&!_aufgAuf;
+    if(kurz){_aufgEl.classList.add('kurz');_aufgEl.textContent=_aufgText.replace(/\n{2,}/g,'\n');}
+    _aufgKn.style.display=zeilen>5?'':'none';
+    _aufgKn.textContent=kurz?'▾ Ganzen Text zeigen':'▴ Weniger zeigen';
+    _aufgKn.setAttribute('aria-expanded',kurz?'false':'true');
+  }
+  if(_aufgEl){
+    _aufgKn.onclick=function(){
+      _aufgAuf=!_aufgAuf;_aufgZeig();
+      if(_aufgAuf)return;
+      // zugeklappt: Ist der Anfang der Zeile oben hinausgerollt, kommt er wieder ins Bild
+      [_uebDiv.querySelector('.ueb-l'),_uebDiv].forEach(function(s){
+        const weg=s.getBoundingClientRect().top-_aufgEl.closest('.ueb-z').getBoundingClientRect().top;
+        if(weg>0)s.scrollTop-=weg/_z;
+      });
+    };
+    const messen=new ResizeObserver(function(){
+      const b=Math.round(box.getBoundingClientRect().width);
+      if(b===_aufgBreite||!_aufgEl.getBoundingClientRect().width)return;
+      _aufgBreite=b;_aufgZeig();
+    });
+    messen.observe(box);messen.observe(_aufgEl);
   }
   // b587: Kacheln ohne gespeicherte Miniatur gedrosselt nachladen (b579-Warteschlange)
   _uebDiv.querySelectorAll('img[data-uebthumb]').forEach(function(img){
