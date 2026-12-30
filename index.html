@@ -11166,7 +11166,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-30 · #1439'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-30-b1439) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-30 · #1440'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-30-b1440) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -24445,7 +24445,8 @@ function _kalwCollect(){
     l.forEach(r=>{ r._s=_kalMin(r.von)-_kalFahrt(r.t); r._e=_kalMin(r.von)+_kalDauer(r.t)+_kalFahrtR(r.t); });
     l.sort((a,b)=>a._s-b._s);
     const _off=l.filter(r=>!(r.t&&r.t.erledigt));   // Abgehaktes belegt keine Zeit mehr – keine Warnung
-    for(let i=1;i<_off.length;i++) if(_off[i]._s < _off[i-1]._e){ _off[i].conf=true; _off[i-1].conf=true; }
+    // Jeder gegen jeden: ein langer Termin kann auch den übernächsten treffen, nicht nur den direkt folgenden
+    _off.forEach((b,i)=>{ for(let k=0;k<i;k++) if(b._s < _off[k]._e){ b.conf=true; _off[k].conf=true; } });
     // b911: Spuren nebeneinander. Bisher lagen alle Karten eines Tages auf derselben Breite
     // uebereinander - der obere verdeckte den unteren VOLLSTAENDIG. Die rote Warnung sagte
     // dann „hier ueberschneidet sich etwas", zeigte aber nicht womit (Befund Frank 04.09.).
@@ -24835,12 +24836,13 @@ async function _kalwApply(key,iso,hr,mins){
   // "nach Outlook" hinter dem await - _msAutoPushTermine faengt aber jeden Fehler selbst ab
   // und wirft nichts weiter, das catch daneben lief also NIE. Wer den Termin verschob, las
   // "nach Outlook", auch wenn dort nichts ankam.
-  const _zeit=_kalDe(iso)+' '+t.von+'–'+t.bis;
+  const _zeit=_kalDe(iso)+' '+t.von+'–'+t.bis, _da=t.date+' '+t.von;
   if(!msToken){ showToast('✓ '+_zeit+' — Outlook nicht verbunden, kein Push','warning',5000); return; }
   let _b=null;
   try{ _b=await _msAutoPushTermine(task); }
   catch(e){ console.warn('[KALW] push',e); showToast('⚠ '+_zeit+' — Outlook nicht erreicht: '+((e&&e.message)||e),'warning',7000); return; }
   if(typeof _kalwKarteNach==='function')_kalwKarteNach();   // der Outlook-Weg hat den gemeinsamen Timer benutzt
+  if((t.date||'')+' '+t.von!==_da)return;   // inzwischen zurückgenommen oder weitergeschoben – dort steht die richtige Meldung
   if(_b&&_b.gepusht>0)            showToast('✓ '+_zeit+' · nach Outlook','info',3000);
   else if(_b&&_b.fehler>0)        { /* _msAutoPushTermine hat den Grund schon gemeldet */ }
   else if(_b&&_b.unvollstaendig>0)showToast('✓ '+_zeit+' — noch NICHT in Outlook: dem Termin fehlt eine Bezeichnung','warning',7000);
@@ -24887,6 +24889,12 @@ async function _kalwUndo(){
     showToast('⚠ Rückgängig nicht mehr möglich – der Termin hat sich seitdem geändert','warning',6000);
     return;
   }
+  // Schreibt PAM ihn gerade erst nach Outlook, fehlt seine Nummer noch – abwarten, sonst bliebe der Eintrag dort übrig.
+  // (Beim bloßen Zurückschieben nicht nötig: _msAutoPushTermine sendet dann von selbst noch einmal.)
+  if((u.isNew||!u.prev.date)&&typeof _ahPushAbwarten==='function'&&await _ahPushAbwarten(t)&&_kalwFp(t)!==u.fp){
+    showToast('⚠ Rückgängig nicht mehr möglich – der Termin hat sich seitdem geändert','warning',6000);
+    return;
+  }
   let meldung='↩ Rückgängig – Termin wieder wie vorher', art='info', dauer=3000;
   // Outlook-Eintrag wegnehmen; bleibt er dort (keine Verbindung, Fehler), merkt PAM sich das und sagt es
   const olWeg=async function(){
@@ -24907,14 +24915,14 @@ async function _kalwUndo(){
     // Termin wurde gerade erst aus dem Backlog angelegt → komplett zurücknehmen
     const weg=await olWeg(), z=neu();
     if(!z){ futsch(); return; }
-    if(!weg)spaeter(z.task,z.t);
+    if(!weg)spaeter(z.task,t.outlookEventId?t:z.t);
     z.task.ausserhausTermine.splice(z.i,1);
     if(typeof _kalwKopieListe==='function')_kalwKopieListe(z.task,z.t,false);
   } else if(!u.prev.date){
     // kam aus „Ungeplant" → dahin zurück inkl. Outlook-Aufräumen (wie _kalwDropBl, ohne Nachfrage)
     const weg=await olWeg(), z=neu();
     if(!z){ futsch(); return; }
-    if(!weg)spaeter(z.task,z.t);
+    if(!weg)spaeter(z.task,t.outlookEventId?t:z.t);
     _kalwTagWeg(z.task,z.t,z.i,u.prev);
   } else {
     const ak=(typeof _kalwKopie==='function')?_kalwKopie(task,t,u.idx,u.fp):null;
@@ -24965,12 +24973,13 @@ function _kalwUnplanPick(){
 /* Gemeinsamer Kern: Termin aus der Planung nehmen (Nachfrage + Outlook-Aufräumen) */
 async function _kalwUnplan(task,t){
   const _hatFahrt=!!(t.outlookFahrtHinId||t.outlookFahrtRueckId);
-  const _id=task.id, _fp=_kalwFp(t);
+  const _id=task.id, _fp=_kalwFp(t), _schreibt=typeof _ahPushAbwarten==='function'&&_ahPushLaeuft(t);
   if(!((typeof _kalFrage==='function')?_kalFrage:confirm)('Termin aus der Planung nehmen?'
-      +(!t.outlookEventId?''
+      +(!t.outlookEventId&&!_schreibt?''
         :msToken?('\n\nDer Termin'+(_hatFahrt?' und die Fahrt-Einträge werden':' wird')+' dabei auch in Outlook gelöscht.')
         :'\n\n⚠ Outlook (info@) ist gerade NICHT verbunden – dort bleibt der Termin erst einmal stehen. PAM merkt sich das und löscht ihn dort, sobald Outlook wieder verbunden ist.')))return;
 
+  if(_schreibt)await _ahPushAbwarten(t);
   if(t.outlookEventId && msToken){
     try{ await _msDeleteEvent(t.outlookEventId); }
     catch(e){
@@ -25092,7 +25101,7 @@ function _kalwCfgSave(){
 function _kalfResolve(taskId,idx){
   const openId=(document.getElementById('taskId')||{}).value||'';
   const copy=(openId===taskId&&typeof taskAusserhausTermine!=='undefined'&&Array.isArray(taskAusserhausTermine))?(taskAusserhausTermine[idx]||null):null;
-  const task=(typeof findTaskById==='function')?findTaskById(taskId):null;
+  const task=(typeof _kalTaskVon==='function')?_kalTaskVon(taskId):((typeof findTaskById==='function')?findTaskById(taskId):null);   // auch archivierte Aufträge
   const live=(task&&Array.isArray(task.ausserhausTermine))?(task.ausserhausTermine[idx]||null):null;
   return {task:task,live:live,copy:copy,t:(copy||live)};
 }
@@ -25322,7 +25331,7 @@ function _kalSetSearch(v){
 function _kalResetFilters(){_kalBoardFilter='';_kalSearch='';_kalRange='std';_kalStatusFilter='alle';_kalDateFilter='';renderKalender(true);}
 function _kalForceSync(){_kalLastSync=0;if(msToken){showToast('⏳ Aktualisiere aus Outlook…','info',1500);_kalSyncStatus(true);}else{showToast('⚠ Outlook nicht verbunden – bitte 📨 Outlook klicken','warning',4000);}}
 function _kalOpenOutlook(taskId,idx){
-  const task=(typeof findTaskById==='function')?findTaskById(taskId):null;
+  const task=(typeof _kalTaskVon==='function')?_kalTaskVon(taskId):((typeof findTaskById==='function')?findTaskById(taskId):null);   // auch archivierte Aufträge
   const t=(task&&Array.isArray(task.ausserhausTermine))?task.ausserhausTermine[idx]:null;
   const url=t&&t.outlookWebLink;
   window.open(url||'https://outlook.office.com/calendar/','_blank');
@@ -25345,38 +25354,45 @@ function _kalHide(taskId,idx){
 async function _kalDeleteTermin(taskId,idx){
   const task=(typeof _kalTaskVon==='function')?_kalTaskVon(taskId):findTaskById(taskId); if(!task||!Array.isArray(task.ausserhausTermine)||!task.ausserhausTermine[idx]){ showToast('⚠ Termin nicht gefunden','warning',4000); return; }
   const t=task.ausserhausTermine[idx], _fp=(typeof _kalwFp==='function')?_kalwFp(t):'';
-  const inOutlook=!!t.outlookEventId;
+  const merkt=typeof _kalwOutlookSpaeter==='function';   // PAM merkt sich, was in Outlook stehen bleibt, und löscht es dort später
+  const schreibt=typeof _ahPushAbwarten==='function'&&_ahPushLaeuft(t);
+  let inOutlook=!!t.outlookEventId||schreibt, bleibt=false;
   const olFehlt=inOutlook&&!msToken;   // b1147: dann bleibt der Outlook-Eintrag stehen (wie removeAusserhausTermin)
-  if(!confirm('Diesen Termin wirklich löschen?'+(inOutlook?(olFehlt?'\n\n⚠ Outlook (info@) ist gerade NICHT verbunden – in Outlook bleibt der Termin stehen und muss dort von Hand gelöscht werden.\nAbbrechen, oben über 📨 verbinden und dann löschen = PAM nimmt ihn auch aus Outlook.':'\n\nEr wird auch aus Outlook entfernt.'):'')))return;
+  if(!confirm('Diesen Termin wirklich löschen?'+(inOutlook?(olFehlt?(merkt?'\n\n⚠ Outlook (info@) ist gerade NICHT verbunden – dort bleibt der Termin erst einmal stehen. PAM merkt sich das und löscht ihn dort, sobald Outlook wieder verbunden ist.':'\n\n⚠ Outlook (info@) ist gerade NICHT verbunden – in Outlook bleibt der Termin stehen und muss dort von Hand gelöscht werden.\nAbbrechen, oben über 📨 verbinden und dann löschen = PAM nimmt ihn auch aus Outlook.'):'\n\nEr wird auch aus Outlook entfernt.'):'')))return;
+  if(schreibt){ await _ahPushAbwarten(t); inOutlook=!!t.outlookEventId; }
   if(inOutlook && msToken){
+    const _spaeter=merkt?'. PAM versucht es später noch einmal':'';
     try{
       const _del=()=>fetch('https://graph.microsoft.com/v1.0/me/events/'+encodeURIComponent(t.outlookEventId),{method:'DELETE',headers:{Authorization:'Bearer '+msToken}});
       let r=await _del();
       if(r.status===401){ try{ if(typeof _msRefreshToken==='function' && await _msRefreshToken()){ r=await _del(); } }catch(_){}}
-      if(!r.ok && r.status!==404) ((typeof _ahToastLang==='function')?_ahToastLang:showToast)('⚠ Outlook: Termin nicht gelöscht (HTTP '+r.status+') – aus PAM trotzdem entfernt'+((typeof _ahOutlookRestText==='function')?'. In Outlook steht noch: '+_ahOutlookRestText(t):''),'warning',12000);
-    }catch(e){ ((typeof _ahToastLang==='function')?_ahToastLang:showToast)('⚠ Outlook-Löschen fehlgeschlagen – aus PAM trotzdem entfernt'+((typeof _ahOutlookRestText==='function')?'. In Outlook steht noch: '+_ahOutlookRestText(t):''),'warning',12000); }
+      if(!r.ok && r.status!==404){ bleibt=true; ((typeof _ahToastLang==='function')?_ahToastLang:showToast)('⚠ Outlook: Termin nicht gelöscht (HTTP '+r.status+') – aus PAM trotzdem entfernt'+((typeof _ahOutlookRestText==='function')?'. In Outlook steht noch: '+_ahOutlookRestText(t):'')+_spaeter,'warning',12000); }
+    }catch(e){ bleibt=true; ((typeof _ahToastLang==='function')?_ahToastLang:showToast)('⚠ Outlook-Löschen fehlgeschlagen – aus PAM trotzdem entfernt'+((typeof _ahOutlookRestText==='function')?'. In Outlook steht noch: '+_ahOutlookRestText(t):'')+_spaeter,'warning',12000); }
   }
   if(msToken) await _msDeleteFahrtEvents(t);      // Fahrt-Einträge nicht verwaisen lassen
   // Während Outlook antwortete, kann der Abgleich die Liste ausgetauscht haben → den gemeinten Termin neu suchen, nie nach der Platznummer löschen
   const _f=(typeof _kalwFinden==='function')?_kalwFinden(taskId,t,_fp):{task:task,i:idx,t:t};
   const _ak=(_f&&typeof _kalwKopie==='function')?_kalwKopie(_f.task,_f.t,_f.i,_fp):null;
+  if(merkt&&(olFehlt||bleibt))_kalwOutlookSpaeter((_f&&_f.task)||((typeof _kalTaskVon==='function')&&_kalTaskVon(taskId))||task,t);
   if(_f)_f.task.ausserhausTermine.splice(_f.i,1);
   try{ if(_ak&&taskAusserhausTermine.indexOf(_ak)>=0){ taskAusserhausTermine.splice(taskAusserhausTermine.indexOf(_ak),1); if(document.getElementById('ausserhausTermineList'))renderAusserhausTermine(); } }catch(e){}
   try{autoSave();}catch(e){console.warn('[KAL]',e);}
   renderKalender(true);
-  if(olFehlt)((typeof _ahToastLang==='function')?_ahToastLang:showToast)((typeof _ahOutlookBleibtText==='function')?_ahOutlookBleibtText(t):'⚠ Outlook war nicht verbunden – der Termin steht dort noch. Bitte in Outlook selbst löschen.','warning',15000);   // b1147
-  else showToast('🗑 Termin gelöscht','success',3000);
+  if(olFehlt)((typeof _ahToastLang==='function')?_ahToastLang:showToast)(merkt?'🗑 Termin in PAM gelöscht. '+_kalwSpaeterText(t):(typeof _ahOutlookBleibtText==='function')?_ahOutlookBleibtText(t):'⚠ Outlook war nicht verbunden – der Termin steht dort noch. Bitte in Outlook selbst löschen.','warning',15000);   // b1147
+  else if(!bleibt)showToast('🗑 Termin gelöscht','success',3000);
 }
 // b909: Einzelnen Termin aus der Kalenderansicht nach Outlook schreiben („● nicht sync").
 // Bewusst NICHT über _msAutoPushTermine: die schreibt nur, was _pamDirty trägt, und genau
 // dieser Merker fehlt hier (der Termin kam z. B. vom Handy, das Outlook gar nicht kennt).
 async function _kalPushJetzt(taskId,idx){
-  const task=(typeof findTaskById==='function')?findTaskById(taskId):null;
+  const task=(typeof _kalTaskVon==='function')?_kalTaskVon(taskId):((typeof findTaskById==='function')?findTaskById(taskId):null);   // auch archivierte Aufträge
   const t=(task&&Array.isArray(task.ausserhausTermine))?task.ausserhausTermine[idx]:null;
   if(!t){ showToast('⚠ Termin nicht gefunden','warning',4000); return; }
   if(!msToken){ showToast('⚠ Outlook nicht verbunden – bitte 📨 Outlook in der Leiste klicken','warning',5000); return; }
   if(!_msTerminComplete(t)){ showToast('⚠ Der Termin braucht Datum, Uhrzeit und eine Bezeichnung','warning',6000); return; }
+  if(typeof _ahPushAbwarten==='function')await _ahPushAbwarten(t);   // läuft schon ein Schreiben, sonst stünde er zweimal in Outlook
   showToast('⏳ Schreibe Termin nach Outlook…','info',3000);
+  t._pamPushing=true; t._pamPushingSeit=Date.now();
   try{
     await _msPushTermin(task,t);
     t._pamDirty=false;
@@ -25385,6 +25401,7 @@ async function _kalPushJetzt(taskId,idx){
     renderKalender(true);
     showToast('✅ In Outlook: '+(t._pushedSubject||_msTerminSubject(task,t)),'success',4500);   // b1148: so wie es in Outlook steht
   }catch(e){ showToast('⚠ Outlook: '+((e&&e.message)||e),'error',6000); }
+  finally{ t._pamPushing=false; delete t._pamPushingSeit; }
 }
 /* b1085: Doppelklick auf einen Termin (Wochenraster / Reiter „Kalender“) bei bereits OFFENEM Task.
    openEditTaskModal füllt das eine gemeinsame Fenster einfach neu – es speicherte den offenen Task NICHT: eine Änderung der letzten Sekunden wäre weg.
@@ -25838,6 +25855,14 @@ async function _msPushTermin(task,t){
 //    immer – jetzt gilt der Merker nur mit Zeitstempel und höchstens 2 Minuten.
 function _ahPushFp(t){ t=t||{}; return ['date','von','bis','beschreibung','betreff'].map(function(k){return String(t[k]==null?'':t[k]);}).join('|'); }
 function _ahPushLaeuft(t){ return !!(t&&t._pamPushing&&typeof t._pamPushingSeit==='number'&&(Date.now()-t._pamPushingSeit)<120000); }
+// Schreibt PAM diesen Termin gerade nach Outlook, zuerst das Ende abwarten: seine Outlook-Nummer kommt erst mit der Antwort,
+// wer vorher löscht oder zurücknimmt, ließe den Eintrag dort übrig. Hört spätestens nach 2 min auf (siehe _ahPushLaeuft).
+async function _ahPushAbwarten(t){
+  if(!_ahPushLaeuft(t))return false;
+  showToast('⏳ PAM schreibt den Termin gerade noch nach Outlook – einen Moment…','info',4000);
+  while(_ahPushLaeuft(t))await new Promise(function(weiter){ setTimeout(weiter,150); });
+  return true;
+}
 function _ahArbeitskopie(task,t,i){
   try{
     const openId=(document.getElementById('taskId')||{}).value||'';
@@ -25907,7 +25932,10 @@ async function _msAutoPushTermine(task,nurDiese){
     t._pamPushing=true; t._pamPushingSeit=Date.now(); if(ak&&ak!==t){ ak._pamPushing=true; ak._pamPushingSeit=t._pamPushingSeit; }
     try{
       await _msPushTermin(task,t);
-      t._pamDirty=false; changed=true; bilanz.gepusht++;
+      changed=true; bilanz.gepusht++;
+      // Seit dem Senden verschoben oder zurückgenommen → Merker bleibt, gleich noch einmal senden (sonst behält Outlook die alte Zeit)
+      t._pamDirty=(fp!=null&&_ahPushFp(t)!==fp);
+      if(t._pamDirty&&_msTerminComplete(t))i--;
       // b1158: in die offene Arbeitskopie spiegeln – Merker nur weg, wenn dort seit dem Senden nichts weiter getippt wurde
       if(ak&&ak!==t&&typeof _ahPushSpiegeln==='function'&&!_ahPushSpiegeln(ak,t,fp))nochmal=true;
     }catch(e){
@@ -25955,8 +25983,8 @@ async function _pamOutlookLoeschvermerke(){
   let offenId='';
   try{ const m=document.getElementById('taskModal'); if(m&&m.classList&&m.classList.contains('open'))offenId=String((document.getElementById('taskId')||{}).value||''); }catch(e){}
   const karten=[];
-  Object.keys(boards||{}).forEach(function(b){
-    (Array.isArray(boards[b])?boards[b]:[]).forEach(function(task){
+  Object.keys(boards||{}).map(function(b){return boards[b];}).concat([typeof archivedTasks!=='undefined'?archivedTasks:null]).forEach(function(liste){   // auch archivierte Aufträge
+    (Array.isArray(liste)?liste:[]).forEach(function(task){
       if(task&&Array.isArray(task.ausserhausGeloescht)&&task.ausserhausGeloescht.some(function(g){return g&&g.oid&&!g.erl;}))karten.push(task);
     });
   });
@@ -26568,16 +26596,21 @@ function _ahToastLang(msg,type,ms){
 async function removeAusserhausTermin(i){
   const t=taskAusserhausTermine[i]; if(!t)return;
   const fp=_kalwFp(t);                 // Fingerabdruck VOR dem Warten auf Outlook
-  const inOutlook=!!t.outlookEventId;
+  // Der Vermerk „in Outlook noch löschen“ hängt am gespeicherten Auftrag; eine ganz neue, nie gespeicherte Karte hat noch keinen
+  const auftrag=function(){ return (typeof _kalwOutlookSpaeter==='function'&&typeof _kalTaskVon==='function')?_kalTaskVon((document.getElementById('taskId')||{}).value||''):null; };
+  const merkt=!!auftrag(), schreibt=typeof _ahPushAbwarten==='function'&&_ahPushLaeuft(t);
+  let inOutlook=!!t.outlookEventId||schreibt, bleibt=false;
   const olFehlt=inOutlook&&!msToken;   // b1147: dann bleibt der Outlook-Eintrag stehen
-  if(!confirm('Diesen Termin wirklich löschen?'+(inOutlook?(olFehlt?'\n\n⚠ Outlook (info@) ist gerade NICHT verbunden – in Outlook bleibt der Termin stehen und muss dort von Hand gelöscht werden.\nAbbrechen, oben über 📨 verbinden und dann löschen = PAM nimmt ihn auch aus Outlook.':'\n\nEr wird auch aus Outlook entfernt.'):'')))return;
+  if(!confirm('Diesen Termin wirklich löschen?'+(inOutlook?(olFehlt?(merkt?'\n\n⚠ Outlook (info@) ist gerade NICHT verbunden – dort bleibt der Termin erst einmal stehen. PAM merkt sich das und löscht ihn dort, sobald Outlook wieder verbunden ist.':'\n\n⚠ Outlook (info@) ist gerade NICHT verbunden – in Outlook bleibt der Termin stehen und muss dort von Hand gelöscht werden.\nAbbrechen, oben über 📨 verbinden und dann löschen = PAM nimmt ihn auch aus Outlook.'):'\n\nEr wird auch aus Outlook entfernt.'):'')))return;
+  if(schreibt){ await _ahPushAbwarten(t); inOutlook=!!t.outlookEventId; }
   if(inOutlook && msToken){
+    const _spaeter=merkt?'. PAM versucht es später noch einmal':'';
     try{
       const _del=()=>fetch('https://graph.microsoft.com/v1.0/me/events/'+encodeURIComponent(t.outlookEventId),{method:'DELETE',headers:{Authorization:'Bearer '+msToken}});
       let r=await _del();
       if(r.status===401){ try{ if(typeof _msRefreshToken==='function' && await _msRefreshToken()){ r=await _del(); } }catch(_){}}
-      if(!r.ok && r.status!==404) ((typeof _ahToastLang==='function')?_ahToastLang:showToast)('⚠ Outlook: Termin nicht gelöscht (HTTP '+r.status+') – aus PAM trotzdem entfernt'+((typeof _ahOutlookRestText==='function')?'. In Outlook steht noch: '+_ahOutlookRestText(t):''),'warning',12000);
-    }catch(e){ ((typeof _ahToastLang==='function')?_ahToastLang:showToast)('⚠ Outlook-Löschen fehlgeschlagen – aus PAM trotzdem entfernt'+((typeof _ahOutlookRestText==='function')?'. In Outlook steht noch: '+_ahOutlookRestText(t):''),'warning',12000); }
+      if(!r.ok && r.status!==404){ bleibt=true; ((typeof _ahToastLang==='function')?_ahToastLang:showToast)('⚠ Outlook: Termin nicht gelöscht (HTTP '+r.status+') – aus PAM trotzdem entfernt'+((typeof _ahOutlookRestText==='function')?'. In Outlook steht noch: '+_ahOutlookRestText(t):'')+_spaeter,'warning',12000); }
+    }catch(e){ bleibt=true; ((typeof _ahToastLang==='function')?_ahToastLang:showToast)('⚠ Outlook-Löschen fehlgeschlagen – aus PAM trotzdem entfernt'+((typeof _ahOutlookRestText==='function')?'. In Outlook steht noch: '+_ahOutlookRestText(t):'')+_spaeter,'warning',12000); }
   }
   if(msToken && typeof _msDeleteFahrtEvents==='function'){
     try{ await _msDeleteFahrtEvents(t); }catch(e){ console.warn('[TERM] Fahrt-Einträge:',e); }
@@ -26597,10 +26630,11 @@ async function removeAusserhausTermin(i){
     showToast('⚠ Der Termin wurde zwischenzeitlich neu geladen und ist nicht mehr auffindbar – in PAM wurde nichts entfernt'+(inOutlook?', in Outlook schon':''),'warning',8000);
     return;
   }
+  const _ta=(olFehlt||bleibt)?auftrag():null, _gemerkt=!!_ta&&_kalwOutlookSpaeter(_ta,t);
   taskAusserhausTermine.splice(j,1);
   renderAusserhausTermine();
   scheduleTaskFieldSave();
-  if(olFehlt){ try{ ((typeof _ahToastLang==='function')?_ahToastLang:showToast)((typeof _ahOutlookBleibtText==='function')?_ahOutlookBleibtText(t):'⚠ Outlook war nicht verbunden – der Termin steht dort noch. Bitte in Outlook selbst löschen.','warning',15000); }catch(e){} }   // b1147
+  if(olFehlt){ try{ ((typeof _ahToastLang==='function')?_ahToastLang:showToast)(_gemerkt?'🗑 Termin in PAM gelöscht. '+_kalwSpaeterText(t):(typeof _ahOutlookBleibtText==='function')?_ahOutlookBleibtText(t):'⚠ Outlook war nicht verbunden – der Termin steht dort noch. Bitte in Outlook selbst löschen.','warning',15000); }catch(e){} }   // b1147
 }
 function syncAusserhausTermin(i,field,val){if(taskAusserhausTermine[i]){taskAusserhausTermine[i][field]=val;if(['date','von','bis','beschreibung'].includes(field))taskAusserhausTermine[i]._pamDirty=true;if(field==='von'||field==='bis'){renderTermineGesamt();_updateHdrZeitBadge();_tzDauerRefresh('a',i,taskAusserhausTermine[i].von,taskAusserhausTermine[i].bis);/* b596 */}if(field==='date'||field==='beschreibung'){if(typeof _tzStatusRender==='function')_tzStatusRender();/* b598 */}scheduleTaskFieldSave();if(field==='date'&&val&&taskAusserhausTermine[i].art==='ausfuehrung'&&typeof _ausfHakenFrage==='function')_ausfHakenFrage('eingeplant');/* b1009 */}}
 // b1009: Auswahlfeld „Art" am Außerhaus-Termin. Jede Option mit value (Falle b992); eine
