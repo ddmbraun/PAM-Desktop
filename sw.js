@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pam-desktop-2026-12-30-b1447';
+const CACHE_NAME = 'pam-desktop-2026-12-31-b1448';
 // Aenderungsnotizen stehen bewusst NICHT hier, sondern lokal in CHANGES.md -
 // diese Datei wird oeffentlich ausgeliefert (b646, Datenschutz).
 
