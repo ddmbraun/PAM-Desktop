@@ -11318,7 +11318,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2026-12-31 · #1448'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-31-b1448) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2026-12-31 · #1449'; // sync mit sw.js CACHE_NAME (pam-desktop-2026-12-31-b1449) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -17177,13 +17177,15 @@ function gdriveInit() {
   // ── Deep-Link: ?task=<ID> – auf dem Handy zur mobilen PAM umleiten, sonst Task nach Daten-Load öffnen ──
   try{
     const _tp=new URLSearchParams(window.location.search).get('task');
+    const _rufA=(typeof _pamRufAusAdresse==='function')?_pamRufAusAdresse():null;
     if(_tp){
       if(/Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent||'')){
         window.location.replace('https://ddmbraun.github.io/PAM-Mobil/?task='+encodeURIComponent(_tp));
         return;
       }
-      window._pamPendingTaskId=_tp; _pamTryOpenPendingTask();
+      if(!_rufA){window._pamPendingTaskId=_tp; _pamTryOpenPendingTask();}
     }
+    if(_rufA)_pamRufAnnehmen(_rufA); // Anruf aus dem Anruf-Monitor: statt der Karte kommt die Anrufliste
   }catch(e){ console.warn('[KAL] Deep-Link:',e); }
   // ── b625: Gmail-Verbindung IMMER zuerst wiederherstellen ──────────────────
   // Unter den Redirect-Rückkehr-Zweigen steht je ein return. Kam die Seite vom
@@ -68373,6 +68375,7 @@ window.addEventListener('storage',function(ev){
     if(Date.now()-(_d.ts||0)>60000)return;   // Altlast aus einer früheren Sitzung
     try{localStorage.setItem(_HB_QUITTUNG_KEY,JSON.stringify({ts:Date.now(),id:_pamInstanzId}));}catch(e){}
     try{localStorage.removeItem('pam_deeplink_task');}catch(e){}
+    if(_d.ruf&&typeof _pamRufAnnehmen==='function'){_pamRufAnnehmen(_d.ruf);try{window.focus();}catch(e){}return;} // Anruf aus dem Anruf-Monitor – wartet selbst, bis kein Fenster mehr offen ist
     // ⛔ Nicht in ein offenes Modal hineinöffnen – openEditTaskModal würde eine
     //    gerade bearbeitete Karte überfahren (dieselbe Lehre wie _vbsDialogSobaldFrei).
     const _oeffne=function(){
@@ -68418,13 +68421,14 @@ function _vbsDialogSobaldFrei(key){
       if(/Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent||''))return;
       window._pamDeepLinkTask=_dl;
     }
+    const _ruf=(typeof _pamRufAusAdresse==='function')?_pamRufAusAdresse():null; // Angaben zum Anruf (Anruf-Monitor) gehen mit und verschwinden aus der Adresszeile
     if(_pamIstPopupOderGast())return;
     if(!_hbFremdeInstanzLebt())return;   // keine andere Instanz → Ablauf wie bisher
     window._pamUebergabe=true;           // gdriveInit bootet dieses Fenster dann NICHT
     // Beim VBS liegen die Daten schon im localStorage (der Block oben hat sie
     // abgelegt); der Kartenlink muss seine Kennung selbst hinterlegen.
     if(window._pamDeepLinkTask){
-      try{localStorage.setItem('pam_deeplink_task',JSON.stringify({id:window._pamDeepLinkTask,ts:Date.now()}));}catch(e){}
+      try{localStorage.setItem('pam_deeplink_task',JSON.stringify({id:window._pamDeepLinkTask,ts:Date.now(),ruf:_ruf||undefined}));}catch(e){}
     }
     const ov=document.createElement('div');
     ov.id='_uebergabeOverlay';
@@ -68441,6 +68445,7 @@ function _vbsDialogSobaldFrei(key){
       if(!ev||ev.key!==_HB_QUITTUNG_KEY||ev.newValue===null)return;
       if(fertig)return;fertig=true;
       window.removeEventListener('storage',quittung);
+      if(typeof _pamRufVergessen==='function')_pamRufVergessen();
       const st=document.getElementById('_uebergabeStatus');
       if(st)st.textContent='✓ Übernommen – dieses Fenster schließt sich.';
       setTimeout(function(){
@@ -74595,7 +74600,8 @@ function _pamAnrufErgZuWahl(t,w){
   const l=_pamAnrufErgListe(t,w.nr);
   return l.find(function(x){return x.ts===String(w.ts);})||((typeof _pamAnrufGrobZuWahl==='function')?_pamAnrufGrobZuWahl(l,w.ts):null)||null; // genau diese Zeit – oder eine Zeile derselben Minute, deren Zeit das Zeitfeld im Bautagebuch früher als Text gespeichert hat
 }
-function _pamAnrufErgDialog(taskId,nr,name,rolle,vorWahlTs,aendern){
+// vorgabe (freiwillig) = ein Rückruf aus dem Anruf-Monitor: {ts,notiz,gewaehlt}. Häkchen, Uhrzeit und Notiz stehen schon drin, das Ergebnis wählt Frank.
+function _pamAnrufErgDialog(taskId,nr,name,rolle,vorWahlTs,aendern,vorgabe){
   const t=_pamWahlKarte(taskId); if(!t)return;
   const alt=document.getElementById('pamAnrufErgDlg'); if(alt)alt.remove();
   const ov=document.createElement('div');
@@ -74613,6 +74619,13 @@ function _pamAnrufErgDialog(taskId,nr,name,rolle,vorWahlTs,aendern){
   const unter=document.createElement('div');
   unter.style.cssText='font-size:11px;color:var(--text2);margin-bottom:8px;';
   box.appendChild(kopf); box.appendChild(unter);
+  if(vorgabe&&!vorgabe.gewaehlt){
+    const vh=document.createElement('div');
+    vh.id='pamAnrufErgOhneWahl';
+    vh.style.cssText='font-size:12px;line-height:1.4;margin-bottom:8px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg3);';
+    vh.textContent='An dieser Karte ist vorher kein eigener Anruf bei dieser Nummer vermerkt. Der Eintrag steht dann nur im Bautagebuch.';
+    box.appendChild(vh);
+  }
   // Welcher Anruf? – die offenen Wahlen dieser Nummer, die neueste (oder die angetippte) ist vorgewählt
   const offene=_pamAnrufErgOffeneWahlen(t,nr);
   const lab=document.createElement('div');
@@ -74716,6 +74729,7 @@ function _pamAnrufErgDialog(taskId,nr,name,rolle,vorWahlTs,aendern){
     const rzHin=document.createElement('div');
     rzHin.style.cssText='font-size:11px;color:var(--text2);margin-top:3px;';
     rzHin.textContent=_nurRueck?'Die Uhrzeit dieses Rückrufs – hier berichtigen, wenn sie nicht stimmt.':'Steht auf jetzt. Nur ändern, wenn du den Rückruf später einträgst.';
+    if(vorgabe)rzHin.textContent='Die Uhrzeit aus dem Anruf-Monitor. Nur ändern, wenn sie nicht stimmt.';
     rzReihe.appendChild(rzTag); rzReihe.appendChild(rzUhr);
     rzKasten.appendChild(rzLab); rzKasten.appendChild(rzReihe); rzKasten.appendChild(rzHin); box.appendChild(rzKasten);
     const _d0=_nurRueck?new Date(aendern.ts):new Date();
@@ -74743,6 +74757,7 @@ function _pamAnrufErgDialog(taskId,nr,name,rolle,vorWahlTs,aendern){
     notiz.value=aendern.notiz||'';
     setTimeout(function(){try{notiz.focus();}catch(e){}},0);
   }
+  const kopfVor=kopf.textContent;
   if(rueckCb)rueckCb.onchange=function(){
     const wer=[name,rolle].filter(Boolean).join(' · ')||nr;
     if(rueckCb.checked){
@@ -74750,15 +74765,17 @@ function _pamAnrufErgDialog(taskId,nr,name,rolle,vorWahlTs,aendern){
       sel.disabled=true;
       unter.textContent=nr+' · '+(t.title||'(kein Titel)')+' · ↩ Rückruf'+(rzKasten?'':', jetzige Uhrzeit');
       if(azKasten)azKasten.style.display='none'; // mit dem Häkchen gilt die Uhrzeit des Rückrufs – die des eigenen Anrufs steht dann nicht zur Wahl
-      if(rzKasten){rzSetzen(new Date());rzKasten.style.display='';} // die Felder für die Uhrzeit des Rückrufs erscheinen, vorbelegt mit jetzt
+      if(vorgabe){lab.style.display='none';sel.style.display='none';kopf.textContent='↩ Rückruf eintragen: '+wer;} // aus dem Anruf-Monitor steht der Anruf fest – ohne das Häkchen kommt die Auswahl wieder
+      if(rzKasten){rzSetzen(vorgabe?new Date(vorgabe.ts):new Date());rzKasten.style.display='';} // die Felder für die Uhrzeit des Rückrufs erscheinen, vorbelegt mit jetzt
       if(aendern){ // die Zeile des Anrufs bleibt unberührt: der Titel sagt es, „erreicht, kein Termin“ ist vorgeschlagen, die Notiz des Anrufs verlässt das Feld
         kopf.textContent='↩ Rückruf eintragen: '+wer;
         const va=knoepfe.find(function(x){return x.getAttribute('data-erg')==='rueck';}); if(va)va.onclick();
         if(notiz.value===(aendern.notiz||''))notiz.value='';
         try{notiz.focus();}catch(e){}
-      }else if(!gewaehlt){const vr=knoepfe.find(function(x){return x.getAttribute('data-erg')==='rueck';}); if(vr)vr.onclick();}
+      }else if(!gewaehlt&&!vorgabe){const vr=knoepfe.find(function(x){return x.getAttribute('data-erg')==='rueck';}); if(vr)vr.onclick();}
     }else{
       sel.disabled=!!aendern; zeigeUnter();
+      if(vorgabe){lab.style.display='';sel.style.display='';kopf.textContent=kopfVor;}
       if(rzKasten)rzKasten.style.display='none';
       if(azKasten){azKasten.style.display='';azSetzen();}
       if(aendern){ // Häkchen wieder weg: zurück zum Stand der Zeile
@@ -74768,6 +74785,10 @@ function _pamAnrufErgDialog(taskId,nr,name,rolle,vorWahlTs,aendern){
       }
     }
   };
+  if(vorgabe&&rueckCb&&!aendern){
+    rueckCb.checked=true; rueckCb.onchange();
+    notiz.value=vorgabe.notiz||'';
+  }
   const zeile=document.createElement('div');
   zeile.style.cssText='display:flex;gap:8px;justify-content:flex-end;margin-top:12px;';
   const abbr=document.createElement('button');
@@ -74785,7 +74806,8 @@ function _pamAnrufErgDialog(taskId,nr,name,rolle,vorWahlTs,aendern){
       const pz=_pamAnrufRueckZeitPruefen(t,nr,rzTag.value,rzUhr.value,_nurRueck?(aendern.wahlTs||''):(aendern?aendern.ts:''),_nurRueck?aendern.ts:'');
       if(pz.fehler){if(typeof showToast==='function')showToast(pz.fehler,'warning',4500);return;}
       _rz=pz.ts;
-    }
+    }else if(vorgabe&&rueckCb&&rueckCb.checked)_rz=String(vorgabe.ts); // unberührte Felder: die genaue Zeit aus dem Anruf-Monitor, nicht jetzt
+    if(vorgabe&&_rz&&typeof _pamRufDoppelt==='function'&&_pamRufDoppelt(t,nr,Date.parse(_rz))){if(typeof showToast==='function')showToast('Zu dieser Minute ist bei dieser Nummer schon ein Rückruf eingetragen','warning',4500);return;}
     if(_nurRueck){ // eine eingetragene Rückruf-Zeile ändern: Uhrzeit, Ergebnis, Notiz – es entsteht keine zweite Zeile
       if(typeof _pamAnrufRueckAendernSpeichern==='function')_pamAnrufRueckAendernSpeichern(taskId,nr,aendern.ts,gewaehlt.k,notiz.value,_rz);
       ov.remove();
@@ -81870,6 +81892,155 @@ function _pamLeisteOffenWache(){
     const el=document.getElementById(b.dataset.offen);
     if(el)w.observe(el,{attributes:true,attributeFilter:['style','class']});
   });
+}
+
+// ── Anruf aus dem Anruf-Monitor übernehmen ──
+// Der Anruf-Monitor öffnet PAM mit ?task=<Karte>#ruf=eintragen|liste&nr=…&zeit=…&dauer=…  Er schreibt nie selbst, er übergibt nur.
+//   eintragen = Anrufliste bei „Gewählt“, darüber das Ergebnis-Fenster mit Häkchen „hat mich zurückgerufen“, Uhrzeit und Notiz
+//   liste     = die Karte kommt mit dem Häkchen „Anruf“ unter „Offen“
+// ⛔ Nummer, Uhrzeit und Dauer stehen nur hinter dem #: dieser Teil geht nie ins Netz. PAM nimmt ihn sofort aus der Adresszeile.
+// ⛔ Gemerkt wird er nur für dieses Fenster (sessionStorage, 10 Minuten) – so übersteht er die Google-Anmeldung und ein Neuladen.
+// ⛔ Kein neues Kartenfeld. Geschrieben wird über die vorhandenen Wege, und erst, wenn kein Fenster mehr offen ist.
+// ⛔ _pamRufAusAdresse läuft schon, bevor dieser Block ausgeführt ist – darum hier keine const/let auf oberster Ebene.
+function _pamRufPruefen(r){
+  if(!r||typeof r!=='object')return null;
+  const id=String(r.id||''),art=String(r.art||''),nr=String(r.nr||'').replace(/[^0-9+]/g,'');
+  if(!id||(art!=='eintragen'&&art!=='liste'))return null;
+  const zeit=Number(r.zeit),dauer=Number(r.dauer);
+  const ok=isFinite(zeit)&&zeit>1577836800000&&zeit<Date.now()+3600000;
+  if(art==='eintragen'&&(!ok||nr.length<5||nr.length>25))return null;
+  return {id:id,art:art,nr:nr,zeit:ok?Math.min(zeit,Date.now()):0,dauer:(isFinite(dauer)&&dauer>0&&dauer<86400)?Math.floor(dauer):0};
+}
+function _pamRufAusAdresse(){
+  try{
+    if(typeof _pamIstPopupOderGast==='function'&&_pamIstPopupOderGast())return null;
+    const karte=new URLSearchParams(window.location.search).get('task')||'';
+    const h=String(window.location.hash||'');
+    if(h.indexOf('#ruf=')===0){
+      const p=new URLSearchParams(h.slice(1));
+      window.history.replaceState(window.history.state,'',window.location.pathname+window.location.search);
+      const neu=_pamRufPruefen({id:karte,art:p.get('ruf'),nr:p.get('nr'),zeit:p.get('zeit'),dauer:p.get('dauer')});
+      if(neu)try{sessionStorage.setItem('pam_ruf',JSON.stringify({ts:Date.now(),ruf:neu}));}catch(e){}
+      else _pamRufVergessen();
+      return neu;
+    }
+    let g=null; try{g=JSON.parse(sessionStorage.getItem('pam_ruf')||'null');}catch(e){}
+    if(!g||!g.ruf)return null;
+    if(Date.now()-(g.ts||0)>600000||(karte&&karte!==g.ruf.id)){_pamRufVergessen();return null;}
+    return _pamRufPruefen(g.ruf);
+  }catch(e){console.warn('[Anruf-Monitor] Adresse:',e);return null;}
+}
+function _pamRufVergessen(){try{sessionStorage.removeItem('pam_ruf');}catch(e){}}
+function _pamRufAnnehmen(ruf){
+  const r=_pamRufPruefen(ruf); if(!r)return false;
+  if(!Array.isArray(window._pamRufListe))window._pamRufListe=[];
+  const k=JSON.stringify(r);
+  if(!window._pamRufListe.some(function(x){return JSON.stringify(x)===k;}))window._pamRufListe.push(r);
+  if(!window._pamRufUhr){window._pamRufVersuche=0;window._pamRufUhr=setInterval(_pamRufTakt,800);}
+  _pamRufTakt();
+  return true;
+}
+// Ist gerade etwas offen, in das man schreibt? Eine offene Karte würde den Eintrag beim Speichern überschreiben.
+function _pamRufBesetzt(){
+  return !!(document.querySelector('.modal-overlay.open')||['pamAnrufErgDlg','pamAnrufTerminDlg','_vbsDlg','_immoDlg'].some(function(i){return !!document.getElementById(i);}));
+}
+// Ist der Speicherort schon offen? Vorher gesetzte Häkchen gingen beim Laden wieder verloren.
+function _pamRufSpeicherDa(){
+  return !!((typeof gdriveFileId!=='undefined'&&gdriveFileId)||(typeof fileHandle!=='undefined'&&fileHandle)||(typeof PAM_NOTBETRIEB!=='undefined'&&PAM_NOTBETRIEB));
+}
+function _pamRufTakt(){
+  const l=window._pamRufListe||[];
+  if(!l.length){if(window._pamRufUhr){clearInterval(window._pamRufUhr);window._pamRufUhr=null;}return;}
+  const r=l[0],sag=function(x,a,d){if(typeof showToast==='function')showToast(x,a,d);};
+  if(!_pamWahlKarte(r.id)||!_pamRufSpeicherDa()){ // die Karten sind noch nicht geladen – etwa fünf Minuten lang immer wieder nachsehen
+    window._pamRufVersuche=(window._pamRufVersuche||0)+1;
+    if(window._pamRufVersuche>375){l.shift();window._pamRufVersuche=0;_pamRufVergessen();sag('⚠ Karte zu diesem Anruf nicht gefunden – nichts eingetragen','warning',7000);}
+    return;
+  }
+  if(_pamRufBesetzt()){
+    if(!window._pamRufWartet){window._pamRufWartet=true;sag('📞 Der Anruf aus dem Anruf-Monitor wartet, bis das offene Fenster geschlossen ist','info',6000);}
+    return;
+  }
+  window._pamRufWartet=false; window._pamRufVersuche=0;
+  l.shift(); _pamRufVergessen();
+  try{ // die Karte steht noch in der Adresse – sonst ginge sie beim Neuladen von selbst auf
+    const q=new URLSearchParams(window.location.search);
+    if(q.get('task')===r.id){q.delete('task');const x=q.toString();window.history.replaceState(window.history.state,'',window.location.pathname+(x?'?'+x:''));}
+  }catch(e){}
+  try{_pamRufAusfuehren(r);}catch(e){console.warn('[Anruf-Monitor] Übernehmen:',e);sag('⚠ Der Anruf ließ sich nicht übernehmen','error',6000);}
+}
+// Dieselbe Nummer in zwei Schreibweisen (+49 361… = 0361…) – wie im Anruf-Monitor. Nur zum Vergleichen, nie zum Eintragen.
+function _pamRufNorm(nr){
+  let s=_pamWahlNorm(nr);
+  if(s.indexOf('+49')===0)s='0'+s.slice(3); else if(s.indexOf('0049')===0)s='0'+s.slice(4); else if(s.indexOf('+')===0)s='00'+s.slice(1);
+  return s.split('+').join('');
+}
+// Unter welcher Schreibweise der Karte wird eingetragen, und wer ist das? „Gewählt“ hält +49… und 0… für zwei Nummern – darum gilt zuerst die
+// Schreibweise der letzten Wahl vor diesem Anruf, dann ein Kontakt, unter dem schon eine Wahl steht, dann der erste passende Kontakt.
+// Telefon und Rechner gehen nicht auf die Sekunde gleich: eine Wahl bis zu 10 Sekunden „nach“ dem Anruf zählt noch als vorher.
+function _pamRufZiel(t,nr,ms){
+  const k=_pamRufNorm(nr),gleich=function(e){return !!e&&_pamRufNorm(e.nr)===k;};
+  const wahlen=_pamWahlenListe(t).filter(gleich);
+  const vorher=wahlen.find(function(w){return Date.parse(w.ts)<ms+10000;})||null;
+  const kont=_pamAnrufNummern(t).liste.filter(gleich);
+  if(!kont.length)((typeof _abKontakteGelten==='function')?_abKontakteGelten(t):((t._aufEinenBlick||{}).kontakte||[])).filter(gleich).forEach(function(p){kont.push({name:String(p.name||'').trim(),rolle:_pamAnrufRolle(p.rolle),nr:String(p.nr).trim()});});
+  const unter=kont.find(function(e){return wahlen.some(function(w){return _pamWahlNorm(w.nr)===_pamWahlNorm(e.nr);});});
+  const e=vorher||unter||kont[0]||wahlen[0]||{nr:nr};
+  const wer=kont.find(function(x){return _pamWahlNorm(x.nr)===_pamWahlNorm(e.nr);})||kont[0]||{};
+  return {nr:String(e.nr),name:wer.name||e.name||'',rolle:wer.rolle||'',gewaehlt:!!vorher};
+}
+// Steht dieser Rückruf (gleiche Nummer in jeder Schreibweise, gleiche Minute) schon im Bautagebuch – vom PC, vom Handy oder von eben?
+function _pamRufDoppelt(t,nr,ms){
+  const k=_pamRufNorm(nr),min=Math.floor(ms/60000);
+  return _pamAnrufErgListe(t,'').some(function(r){return _pamRufNorm(r.nr)===k&&_pamAnrufRueckTeile(r.notiz,r.rueck).rueck&&Math.floor(Date.parse(r.ts)/60000)===min;});
+}
+// Zeit des Eintrags: die des Anrufs. Liegt die letzte Wahl gleichauf oder bis 10 Sekunden später, eine Sekunde nach ihr – sonst stünde der Rückruf vor der Wahl.
+function _pamRufTs(t,nr,ms){
+  const k=_pamWahlNorm(nr);
+  let z=ms;
+  _pamWahlenListe(t).forEach(function(w){const m=Date.parse(w.ts);if(_pamWahlNorm(w.nr)===k&&m>=ms&&m<ms+10000&&m+1000>z)z=m+1000;});
+  return new Date(z).toISOString();
+}
+function _pamRufNotiz(dauer,gewaehlt){
+  const teile=[];
+  if(!gewaehlt)teile.push('hat von sich aus angerufen');
+  if(dauer>0)teile.push('Gespräch '+Math.floor(dauer/60)+':'+String(dauer%60).padStart(2,'0')+' min');
+  return teile.join(', ');
+}
+function _pamRufListeZeigen(reiter,id){
+  _pamOpenAnrufListe();
+  _pamAnrufAuf[reiter][id]=true;
+  _pamAnrufReiterWahl(reiter);
+  try{
+    const z=Array.prototype.find.call(document.querySelectorAll('#pamAnrufList [data-klapp-id]'),function(x){return x.getAttribute('data-klapp-id')===id;});
+    if(z)z.scrollIntoView({block:'nearest'});
+  }catch(e){}
+}
+function _pamRufAusfuehren(r){
+  const sag=function(x,a,d){if(typeof showToast==='function')showToast(x,a,d);};
+  const t=findTaskById(r.id);
+  if(!t||t.archiviert){ // archivierte Karte: nur ansehen
+    _pamOpenArchivedTask(r.id);
+    sag('📦 Diese Karte ist archiviert – nur zum Ansehen, es wurde nichts eingetragen','warning',7000);
+    return 'archiv';
+  }
+  const titel=t.title||'(kein Titel)';
+  if(r.art==='liste'){
+    const schon=!!t.anrufOffen;
+    if(!schon){t.anrufOffen=true;autoSave();render();}
+    _pamRufListeZeigen('offen',r.id);
+    if(t.spaeterBearbeiten)sag('📞 Häkchen „Anruf“ ist gesetzt: '+titel+' – die Karte steht unter „Später bearbeiten“, solange zeigt die Anrufliste sie nicht','warning',8000);
+    else sag(schon?'📞 Steht schon in der Anrufliste: '+titel:'📞 In die Anrufliste gesetzt: '+titel,schon?'info':'success',4500);
+    return schon?'schon':'liste';
+  }
+  const z=_pamRufZiel(t,r.nr,r.zeit);
+  _pamRufListeZeigen('gewaehlt',r.id);
+  if(_pamRufDoppelt(t,z.nr,r.zeit)){
+    sag('↩ Dieser Rückruf ist schon eingetragen ('+_pamWahlZeit(new Date(r.zeit).toISOString(),true)+') – nichts doppelt eingetragen','info',6000);
+    return 'doppelt';
+  }
+  _pamAnrufErgDialog(r.id,z.nr,z.name,z.rolle,'',null,{ts:_pamRufTs(t,z.nr,r.zeit),notiz:_pamRufNotiz(r.dauer,z.gewaehlt),gewaehlt:z.gewaehlt});
+  return 'fenster';
 }
 
 // ── INIT ──
