@@ -168,10 +168,12 @@ async function handleEmailDrop(dt,zone){
     if(fs.length){
       _ezMsg(zone,'','');
       (async function(){
+        if(typeof _tbLaufStart==='function')_tbLaufStart();   // mehrere Mails: danach nur ein Fenster für Bilder im Mailtext
         for(const f of fs){
           try{await _uploadEmailOriginal(f);}
           catch(e){console.warn('[PTP] EML-Zone:',f&&f.name,e);showToast('⚠ „'+(f&&f.name||'Datei')+'" konnte nicht abgelegt werden: '+(e&&e.message||e),'error',6000);}
         }
+        if(typeof _tbLaufEnde==='function')_tbLaufEnde();
       })();
       return;
     }
@@ -1090,6 +1092,7 @@ async function _mailPaketAnalysieren(file,bekannteIds){
   const bekannt=(bekannteIds||[]).filter(Boolean).map(function(x){return String(x).replace(/^<|>$/g,'');});
   const plan={dateiname:file.name,gesamtBytes:0,mails:[],rohTraeger:roh};
   let lfd=0;
+  const textbildDa=new Set();   // dasselbe Bild steckt oft in mehreren Mails (Antwort mit Zitat): nur einmal ankreuzen
 
   async function dateienSammeln(mail,mailId){
     const raus=[];
@@ -1121,10 +1124,14 @@ async function _mailPaketAnalysieren(file,bekannteIds){
           hinweis:drin?('ausgepackt in '+drin+' Datei'+(drin!==1?'en':'')):'Archiv nicht lesbar'});
         continue;
       }
+      // Ein Bild im Mailtext, so groß wie ein Foto: ankreuzen. Ein kleines bleibt abgewählt (Logo in der Signatur)
+      const textfoto=!!att._isCidInline&&art==='bild'&&typeof _tbIstFoto==='function'&&_tbIstFoto(_tbMasse(att.b64),bytes);
+      const nochmal=textfoto&&textbildDa.has(att.b64);
+      if(textfoto)textbildDa.add(att.b64);
       raus.push({id:mailId+'_d'+(raus.length),name:att.name,mimeType:att.mimeType||'',b64:att.b64,
-        bytes:bytes,art:art,quelle:'',
-        gewaehlt:!att._isCidInline&&!(art==='bild'&&bytes<_MIN_EMAIL_IMG_BYTES),
-        hinweis:att._isCidInline?'Signatur-/Inline-Bild':(art==='bild'&&bytes<_MIN_EMAIL_IMG_BYTES?'sehr klein':'')});
+        bytes:bytes,art:art,quelle:textfoto?'Bild aus dem Mailtext':'',
+        gewaehlt:textfoto?!nochmal:(!att._isCidInline&&!(art==='bild'&&bytes<_MIN_EMAIL_IMG_BYTES)),
+        hinweis:textfoto?(nochmal?'gleiches Bild wie weiter oben':''):(att._isCidInline?'Signatur-/Inline-Bild':(art==='bild'&&bytes<_MIN_EMAIL_IMG_BYTES?'sehr klein':''))});
     }
     return raus;
   }
@@ -2208,11 +2215,10 @@ async function _auftragAddToTask(task,boardName,fileMode){
           const attUrl='https://drive.google.com/file/d/'+attResult.id+'/view';
           const today=new Date().toLocaleDateString('de-DE');
           if(isImg){
-            if(!task.fotos)task.fotos=[];
-            task.fotos.push({driveId:attResult.id,name:att.name,mimeType:att.mimeType||'image/jpeg',caption:'',thumbnailLink:attResult.thumbnailLink||'',fromEmail:true});
+            // Über die Helfer: ist die Karte offen, muss der Eintrag auch in die Arbeitskopie, sonst fällt er beim nächsten Speichern wieder heraus
+            _pamFotoEintragen(task,{driveId:attResult.id,name:att.name,mimeType:att.mimeType||'image/jpeg',caption:'',thumbnailLink:attResult.thumbnailLink||'',fromEmail:true});
           }else{
-            if(!task.attachments)task.attachments=[];
-            task.attachments.push({name:_anhName,fileId:attResult.id,url:attUrl,uploadedAt:today,fromEmail:true,messageId:info.messageId||''}); // b922
+            _pamDateiEintragen(task,{name:_anhName,fileId:attResult.id,url:attUrl,uploadedAt:today,fromEmail:true,messageId:info.messageId||''}); // b922
           }
           _att2Ok++;
         }catch(e){_att2Fail++;console.warn('[PTP] EML-Anhang (AddToTask):',e);}
@@ -2229,6 +2235,7 @@ async function _auftragAddToTask(task,boardName,fileMode){
       // Lag etwas schon an der Karte, bleibt die Meldung 8 s stehen – kürzer war sie weg, bevor man sie lesen konnte.
       if(_att2Da>0)showToast('📎 '+_att2Da+' Anhang'+(_att2Da!==1?'e lagen':' lag')+' schon an der Karte – nicht doppelt abgelegt','info',8000);
     }
+    if(driveId2&&_isRawEml2&&typeof _tbAusInfo==='function')_tbAusInfo(task.id,info,driveId2,fid);   // Bilder im Mailtext: fragen
     // b548: Erfolgsmeldung nur, wenn wirklich etwas gespeichert wurde
     if(driveId2){
       showToast('✅ E-Mail in "'+task.title+'" gespeichert','success',3000);
@@ -2553,6 +2560,7 @@ async function _auftragConfirm(){
   // ── SCHRITT 3: Speichern und Modal öffnen (jetzt mit vollständigen E-Mail-Daten) ──
   await autoSave();
   if(typeof showToast==='function')showToast('✅ Auftrag angelegt: '+newTask.title,'success',4000);
+  if(rawFile&&/\.eml$/i.test(rawFile.name)&&newTask.emailOriginals&&newTask.emailOriginals[0]&&typeof _tbAusInfo==='function')_tbAusInfo(newTask.id,info,newTask.emailOriginals[0].fileId,fid);   // Bilder im Mailtext: fragen
   // b920: Beim Holen (Schalter _olStillName gesetzt) KEIN Bearbeiten-Fenster. Es speichert beim
   // Öffnen (_emScheduleSave → scheduleAutoSave → gdriveSaveData) und liefe mit dem Import der
   // nächsten Mail um die Wette — zwei gdriveSaveData ohne Sperre. Der Schnappschuss nahm die
@@ -10089,7 +10097,7 @@ body.pam-popup-mode #taskModalBox .ak-griff{display:none;}
           <button onclick="exportTaskZipRestore();_closeMehrMenu()">📋 Sichern (ZIP – PAM Restore)</button>
           <button onclick="exportTaskZipNotfall();_closeMehrMenu()">🆘 Notfallarchiv (ZIP + alle Dateien)</button>
           <label class="mv2-mehr-item">↩ Wiederherstellen<input type="file" accept=".zip" style="display:none" onchange="importTaskFromZip(this.files[0]);this.value='';_closeMehrMenu();" autocomplete="off"></label>
-          <button onclick="_pamAnhaengeNachholen();_closeMehrMenu()" title="Die abgelegten E-Mails dieser Karte noch einmal öffnen und Anhänge holen, die noch fehlen – Bilder zu den Bildern, alles andere zu den Dokumenten">📎 Anhänge aus Mails nachholen</button>
+          <button onclick="_pamAnhaengeNachholen();_closeMehrMenu()" title="Die abgelegten E-Mails dieser Karte noch einmal öffnen und Anhänge holen, die noch fehlen – Bilder zu den Bildern, alles andere zu den Dokumenten. Für Bilder, die im Mailtext stecken, kommt eine Auswahl">📎 Anhänge aus Mails nachholen</button>
           <button id="modalSaveSize" onclick="_saveModalDefault();_closeMehrMenu()">💾 Position & Größe speichern</button>
           <button id="abschlussBtn" onclick="createAbschlussakte();_closeMehrMenu()" style="display:none;">📁 Abschlussakte (PDF→Drive)</button>
           <button id="abschlussHtmlBtn" onclick="createAbschlussHtml();_closeMehrMenu()" style="display:none;">🌐 Abschlussakte (HTML)</button>
@@ -11332,7 +11340,7 @@ function _pamGuestSubmit(){
 
 <script>
 // ── VERSION ── (bei jeder Änderung: PAM_BUILD erhöhen + sw.js CACHE_NAME synchron hochzählen)
-const PAM_BUILD = 'v2027-01-01 · #1450'; // sync mit sw.js CACHE_NAME (pam-desktop-2027-01-01-b1450) – MERKE: bei jedem Build mit hochzählen!
+const PAM_BUILD = 'v2027-01-02 · #1451'; // sync mit sw.js CACHE_NAME (pam-desktop-2027-01-02-b1451) – MERKE: bei jedem Build mit hochzählen!
 // ══════════════════════════════════════════════════════════════════════════
 // ── NOTBETRIEB (b886) – Speicher-Weiche für den Helfer auf dem eigenen PC ──
 // Aktiv NUR, wenn die Seite vom Notbetriebs-Helfer (Ordner 32) auf 127.0.0.1
@@ -45336,6 +45344,8 @@ async function _pamAnhaengeAusEmlText(task,emlText,mid,rueckfallFid){
   // `embedded` (Zeile ~971, bis Tiefe 6), jede mit eigenen attachments. Wer nur attachments
   // liest, sieht dort nichts und hält den Fall für kaputt. Deshalb hier beide Ebenen —
   // sonst holte der Verlaufsweg aus einer weitergeleiteten Mail gar nichts.
+  // Bilder aus dem Mailtext nur nennen, nicht ablegen: darüber entscheidet das Auswahlfenster
+  if(typeof _tbAusMail==='function')try{const _tb=_tbAusMail(info);if(_tb&&_tb.length)raus.textbilder=_tb;}catch(e){console.warn('[PAM] Bilder im Mailtext:',e);}
   const atts=[];
   (function sammle(k,tiefe){
     if(!k||tiefe>6)return;
@@ -45418,6 +45428,278 @@ async function _pamAnhaengeAusEmlText(task,emlText,mid,rueckfallFid){
   return raus;
 }
 
+// ══ Bilder im Mailtext: auswählen, welche zu den Fotos kommen ═══════════════════════════════════
+// Ein Bild, das der Absender in den Mailtext eingefügt hat, sieht in der Mail genauso aus wie ein Logo in der Signatur.
+// Deshalb legt PAM solche Bilder nicht von selbst ab. Ist eines davon so groß wie ein Foto, kommt dieses Fenster.
+// Ablauf: Jeder Weg, auf dem eine Mail an eine Karte kommt, meldet seine Funde nur an (_tbAnmelden) und läuft weiter.
+// Das Fenster kommt danach – eines für alle Mails zusammen. Schleifen über mehrere Mails klammern sich dafür mit
+// _tbLaufStart/_tbLaufEnde ein.
+// ⛔ Gemerkt wird die NUMMER der Karte, nicht die Karte selbst: bis zur Antwort kann sie auf- oder zugegangen sein.
+// ⛔ Die Marke „schon gefragt“ (bilderGefragt) steht an der abgelegten Mail und muss bei offener Karte in beide Listen.
+const _TB_KURZ=300,_TB_LANG=500;   // ab dieser kurzen und langen Seite (Bildpunkte) gilt ein Bild als Foto, darunter als Logo
+let _tbFunde=[],_tbLauf=0,_tbOffen=false,_tbUhr=null;
+
+// Breite und Höhe aus dem Anfang der Bilddatei (PNG, GIF, JPEG). null = nicht lesbar, z. B. HEIC
+function _tbMasse(b64){
+  let b;
+  try{b=_mpB64ZuBytes(String(b64||'').replace(/\s+/g,''));}catch(e){return null;}
+  const n=b.length,zwei=function(i){return b[i]*256+b[i+1];};
+  if(n>24&&b[0]===0x89&&b[1]===0x50&&b[2]===0x4E)return {b:zwei(16)*65536+zwei(18),h:zwei(20)*65536+zwei(22)};
+  if(n>10&&b[0]===0x47&&b[1]===0x49&&b[2]===0x46)return {b:b[6]+b[7]*256,h:b[8]+b[9]*256};
+  if(n>4&&b[0]===0xFF&&b[1]===0xD8){
+    let i=2;
+    while(i+9<n){
+      if(b[i]!==0xFF||b[i+1]===0xFF){i++;continue;}
+      const m=b[i+1];
+      if(m>=0xC0&&m<=0xCF&&m!==0xC4&&m!==0xC8&&m!==0xCC)return {b:zwei(i+7),h:zwei(i+5)};
+      if(m===0x01||(m>=0xD0&&m<=0xD8)){i+=2;continue;}
+      if(m===0xD9||m===0xDA)break;
+      i+=2+zwei(i+2);
+    }
+  }
+  return null;
+}
+function _tbIstFoto(masse,bytes){
+  if(masse&&masse.b&&masse.h)return Math.min(masse.b,masse.h)>=_TB_KURZ&&Math.max(masse.b,masse.h)>=_TB_LANG;
+  return bytes>=_MIN_EMAIL_IMG_BYTES;
+}
+// Genaue Dateigröße – an ihr wird ein Bild wiedererkannt, das schon bei den Fotos liegt
+function _tbBytes(b64){return Math.floor(String(b64||'').replace(/\s+/g,'').replace(/=+$/,'').length*3/4);}
+
+// Alle Bilder aus dem Mailtext, auch aus angehängten Mails. Dasselbe Bild nur einmal.
+function _tbAusMail(info){
+  const raus=[],gesehen=new Set();
+  (function sammle(k,tiefe){
+    if(!k||tiefe>6)return;
+    (k.attachments||[]).forEach(function(a){
+      if(!a||!a._isCidInline||!a.b64||_mpArt(a.name,a.mimeType)!=='bild'||gesehen.has(a.b64))return;
+      gesehen.add(a.b64);
+      const masse=_tbMasse(a.b64),bytes=_tbBytes(a.b64);
+      raus.push({name:String(a.name||'Bild'),mimeType:/^image\/[\w.+-]+$/i.test(a.mimeType||'')?a.mimeType:(_mpMimeAusName(a.name)||'image/jpeg'),
+        b64:a.b64,bytes:bytes,masse:masse,foto:_tbIstFoto(masse,bytes)});
+    });
+    (k.embedded||[]).forEach(function(e){if(e&&e.parsed)sammle(e.parsed,tiefe+1);});
+  })(info,0);
+  return raus;
+}
+
+// Die Karte jetzt: im E-Mail-Fenster dessen Arbeitskopie, sonst die Karte am Board, sonst im Archiv
+function _tbKarte(id){
+  if(!id)return null;
+  if(typeof _emCurrentTask!=='undefined'&&_emCurrentTask&&_emCurrentTask.id===id)return _emCurrentTask;
+  return findTaskById(id)||((typeof archivedTasks!=='undefined'&&archivedTasks)||[]).find(function(t){return t&&t.id===id;})||null;
+}
+function _tbMailListe(karte){return _pamBeideListen(karte,'emailOriginals',typeof taskEmailOriginals!=='undefined'?taskEmailOriginals:null).filter(Boolean);}
+function _tbFotoListe(karte){return _pamBeideListen(karte,'fotos',typeof taskFotos!=='undefined'?taskFotos:null).filter(Boolean);}
+function _tbEintraege(karte,mail){
+  return _tbMailListe(karte).filter(function(e){return (mail.fileId&&e.fileId===mail.fileId)||(mail.mid&&e.messageId===mail.mid);});
+}
+
+// Was wird gefragt? Jedes Bild bekommt Häkchen und Hinweis. Mails ohne ein Foto, das noch fehlt, fallen heraus.
+// mail.immer = über „Anhänge aus Mails nachholen“ geholt: dann zählt eine frühere Antwort nicht.
+function _tbVorbereiten(funde){
+  const raus=[],gesehen={};
+  (funde||[]).forEach(function(f){
+    const karte=_tbKarte(f.karteId);
+    if(!karte)return;
+    if(!f.mail.immer&&_tbEintraege(karte,f.mail).some(function(e){return e.bilderGefragt;}))return;
+    const da=new Set(),nein=new Set();
+    _tbFotoListe(karte).forEach(function(x){if(Number(x.size)>0)da.add(Number(x.size));});
+    _tbMailListe(karte).forEach(function(e){(Array.isArray(e.bilderNein)?e.bilderNein:[]).forEach(function(g){nein.add(Number(g));});});
+    const g=gesehen[f.karteId]||(gesehen[f.karteId]=new Set());
+    const bilder=f.bilder.filter(function(b){return !g.has(b.b64);}).map(function(b){
+      const schonDa=da.has(b.bytes),abgelehnt=nein.has(b.bytes);
+      return Object.assign({},b,{schonDa:schonDa,an:b.foto&&!schonDa&&(!abgelehnt||!!f.mail.immer),
+        hinweis:schonDa?'liegt schon bei den Fotos':(!b.foto?'wohl ein Logo':(abgelehnt?'beim letzten Mal nicht übernommen':''))});
+    });
+    if(!bilder.some(function(b){return b.an;}))return;
+    bilder.forEach(function(b){g.add(b.b64);});
+    raus.push({karteId:f.karteId,mail:f.mail,bilder:bilder});
+  });
+  return raus;
+}
+
+// Funde anmelden. mail: {mid, fileId, von, datum, fid (Ersatz-Ordner), immer}. true = dazu kommt das Fenster
+function _tbAnmelden(karteId,bilder,mail){
+  if(!bilder||!bilder.length)return false;
+  const fund={karteId:karteId,bilder:bilder,mail:mail||{}};
+  if(!_tbVorbereiten([fund]).length)return false;
+  _tbFunde.push(fund);
+  _tbAnstossen();
+  return true;
+}
+// Kurzform für die Wege, die eine gelesene Mail in der Hand haben. Ein Fehler hier darf die Ablage der Mail nie aufhalten.
+function _tbAusInfo(karteId,info,fileId,fid){
+  try{
+    const bilder=_tbAusMail(info);
+    if(!karteId){
+      // Noch nicht gespeicherte neue Karte: ohne Nummer lässt sich nichts zuordnen – sagen, wo die Bilder später zu holen sind
+      if(bilder.some(function(b){return b.foto;}))showToast('ℹ Im Mailtext stecken Bilder. Nach dem Speichern der Karte: ⋯ → „Anhänge aus Mails nachholen“','info',9000);
+      return false;
+    }
+    return _tbAnmelden(karteId,bilder,{mid:info.messageId||'',fileId:fileId||'',von:info.sender||'',datum:info.date||'',fid:fid||''});
+  }catch(e){console.warn('[PAM] Bilder im Mailtext:',e);return false;}
+}
+function _tbLaufStart(){_tbLauf++;}
+function _tbLaufEnde(){_tbLauf=Math.max(0,_tbLauf-1);_tbAnstossen();}
+// Kurz warten: kommen mehrere Mails dicht hintereinander, gehören sie in ein Fenster
+function _tbAnstossen(){clearTimeout(_tbUhr);_tbUhr=setTimeout(_tbFragen,300);}
+
+async function _tbFragen(){
+  if(_tbOffen||_tbLauf>0||!_tbFunde.length)return;
+  const funde=_tbVorbereiten(_tbFunde.splice(0));
+  if(!funde.length)return;
+  _tbOffen=true;
+  try{
+    const antwort=await _tbFenster(funde);
+    if(antwort==='spaeter')showToast('ℹ Noch nichts übernommen. Die Bilder holst du über ⋯ → „Anhänge aus Mails nachholen“','info',7000);
+    else await _tbAblegen(funde);
+  }catch(e){console.warn('[PAM] Bilder im Mailtext:',e);showToast('⚠ Bilder aus dem Mailtext: '+(e&&e.message||e),'error',7000);}
+  finally{_tbOffen=false;}
+  if(_tbFunde.length)_tbAnstossen();
+}
+
+// Absender · Datum · Uhrzeit
+function _tbMailZeile(mail){
+  const roh=String(mail.von||'').trim(),name=roh.replace(/<[^>]*>/g,'').replace(/"/g,'').trim();
+  const d=mail.datum?new Date(mail.datum):null,teile=[name||roh.replace(/[<>]/g,'')];
+  if(d&&!isNaN(d))teile.push(_ez2(d.getDate())+'.'+_ez2(d.getMonth()+1)+'.'+d.getFullYear(),_ez2(d.getHours())+':'+_ez2(d.getMinutes())+' Uhr');
+  return teile.filter(Boolean).join(' · ');
+}
+
+// Das Fenster. Antwort: 'ja' (Häkchen stehen in b.an), 'nein' (kein Häkchen mehr gesetzt) oder 'spaeter' (Esc-Taste)
+function _tbFenster(funde){
+  return new Promise(function(fertig){
+    const alt=document.getElementById('pamTextbilder');if(alt)alt.remove();
+    const neu=function(tag,css,text){const e=document.createElement(tag);e.style.cssText=css;if(text!=null)e.textContent=text;return e;};
+    const alle=[];funde.forEach(function(f){f.bilder.forEach(function(b){alle.push(b);});});
+    const mehrereKarten=new Set(funde.map(function(f){return f.karteId;})).size>1;
+    const ov=neu('div','position:fixed;inset:0;z-index:1000006;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;');
+    ov.id='pamTextbilder';
+    const box=neu('div','background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:10px;width:min(780px,96vw);max-height:90vh;display:flex;flex-direction:column;box-shadow:0 12px 40px rgba(0,0,0,.4);outline:none;');
+    box.tabIndex=-1;box.setAttribute('role','dialog');box.setAttribute('aria-modal','true');
+    const kopf=neu('div','padding:14px 18px 12px;border-bottom:1px solid var(--border);');
+    const titel=alle.length===1?'1 Bild im Mailtext gefunden':alle.length+' Bilder im Mailtext gefunden';
+    box.setAttribute('aria-label',titel);
+    kopf.appendChild(neu('div','font-size:16px;font-weight:700;',titel));
+    kopf.appendChild(neu('div','font-size:13px;margin-top:3px;',funde.length===1?_tbMailZeile(funde[0].mail):'aus '+funde.length+' Mails'));
+    const liste=neu('div','flex:1;min-height:0;overflow:auto;padding:12px 18px;');
+    const zahl=neu('div','flex:1;min-width:130px;font-size:13px;');
+    const knopf='font-size:13px;font-weight:600;padding:8px 16px;border-radius:6px;cursor:pointer;';
+    const keine=neu('button',knopf+'background:var(--kn);color:var(--text);border:1px solid var(--border);','Keine übernehmen');
+    const ja=neu('button',knopf+'background:#1f5fbf;color:#fff;border:1px solid #1f5fbf;');
+    keine.type='button';ja.type='button';keine.id='pamTextbilderKeine';ja.id='pamTextbilderJa';
+    const zaehlen=function(){
+      const n=alle.filter(function(b){return b.an;}).length;
+      zahl.textContent=n+' von '+alle.length+' ausgewählt';
+      ja.textContent=(n?n+' ':'')+'zu den Fotos legen';
+      ja.disabled=!n;ja.style.opacity=n?'1':'.45';ja.style.cursor=n?'pointer':'default';
+    };
+    funde.forEach(function(f,nr){
+      const karte=_tbKarte(f.karteId);
+      const offen=!!karte&&(_pamKarteIstOffen(karte)||(typeof _emCurrentTask!=='undefined'&&karte===_emCurrentTask));
+      if(funde.length>1)liste.appendChild(neu('div','font-size:13px;font-weight:700;margin:'+(nr?'16px':'0')+' 0 6px;',_tbMailZeile(f.mail)));
+      if(karte&&karte.title&&(mehrereKarten||!offen))liste.appendChild(neu('div','font-size:12px;margin:0 0 6px;','Karte: '+karte.title));
+      const reihe=neu('div','display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:10px;');
+      f.bilder.forEach(function(b){
+        const kachel=neu('label','display:flex;flex-direction:column;border:2px solid var(--border);border-radius:8px;background:var(--bg3);cursor:pointer;overflow:hidden;');
+        kachel.className='pam-textbild';kachel.title=b.name;
+        const rahmen=neu('div','height:130px;display:flex;align-items:center;justify-content:center;background:#fff;color:#1a1a2e;font-size:12px;');
+        const bild=neu('img','max-width:100%;max-height:130px;object-fit:contain;display:block;');
+        bild.alt=b.name;
+        bild.onerror=function(){rahmen.textContent='keine Vorschau';};
+        bild.src='data:'+b.mimeType+';base64,'+String(b.b64).replace(/\s+/g,'');
+        rahmen.appendChild(bild);
+        const unten=neu('div','display:flex;gap:8px;align-items:flex-start;padding:7px 9px;font-size:12px;line-height:1.35;border-top:1px solid var(--border);');
+        const haken=neu('input','margin:1px 0 0;width:16px;height:16px;flex-shrink:0;cursor:pointer;');
+        haken.type='checkbox';haken.checked=!!b.an;
+        const text=neu('div','min-width:0;');
+        text.appendChild(neu('div','font-weight:600;',b.masse?b.masse.b+' × '+b.masse.h:_mpGroesse(b.bytes)));
+        if(b.hinweis)text.appendChild(neu('div','',b.hinweis));
+        const rand=function(){kachel.style.borderColor=b.an?'#1f5fbf':'var(--border)';};
+        haken.onchange=function(){b.an=haken.checked;rand();zaehlen();};
+        rand();
+        unten.append(haken,text);kachel.append(rahmen,unten);reihe.appendChild(kachel);
+      });
+      liste.appendChild(reihe);
+    });
+    const fuss=neu('div','padding:12px 18px;border-top:1px solid var(--border);display:flex;align-items:center;gap:10px;flex-wrap:wrap;');
+    fuss.append(zahl,keine,ja);
+    const schliessen=function(antwort){window.removeEventListener('keydown',taste,true);ov.remove();fertig(antwort);};
+    // Die Taste hier abfangen, bevor ein Fenster darunter sie bekommt – sonst ginge mit Esc auch die Karte zu
+    const taste=function(e){if(e.key!=='Escape')return;e.preventDefault();e.stopImmediatePropagation();schliessen('spaeter');};
+    window.addEventListener('keydown',taste,true);
+    keine.onclick=function(){alle.forEach(function(b){b.an=false;});schliessen('nein');};
+    ja.onclick=function(){if(alle.some(function(b){return b.an;}))schliessen('ja');};
+    zaehlen();
+    box.append(kopf,liste,fuss);ov.appendChild(box);document.body.appendChild(ov);
+    // ⛔ Nicht auf den blauen Knopf setzen: wer gerade tippt, bestätigte das Fenster sonst mit der Leertaste
+    try{box.focus({preventScroll:true});}catch(e){}
+  });
+}
+
+// Angekreuzte Bilder in den Bilder-Ordner und zu den Fotos der Karte, danach an der Mail merken, dass gefragt wurde
+async function _tbAblegen(funde){
+  const soll=funde.reduce(function(n,f){return n+f.bilder.filter(function(b){return b.an;}).length;},0);
+  if(soll&&!gdriveToken){showToast('⚠ Google Drive ist nicht verbunden – kein Bild abgelegt. Später über ⋯ → „Anhänge aus Mails nachholen“','error',9000);return;}
+  if(soll)showToast('⏳ '+(soll===1?'Das Bild wird':soll+' Bilder werden')+' zu den Fotos gelegt…','info',4000);
+  let ok=0,fehler=0;
+  const karten=new Set();
+  for(const f of funde){
+    const gewaehlt=f.bilder.filter(function(b){return b.an;});
+    let offen=0;
+    for(const b of gewaehlt){
+      try{
+        let karte=_tbKarte(f.karteId);
+        if(!karte)throw new Error('Die Karte gibt es nicht mehr');
+        const ziel=_pamAnhangZiele(karte,f.mail.fid).bild;
+        if(!ziel)throw new Error('An der Karte steht kein Bilder-Ordner');
+        const punkt=b.name.lastIndexOf('.'),hatEndung=/\.[a-z0-9]{2,5}$/i.test(b.name);
+        const endung=hatEndung?b.name.slice(punkt):'.'+(b.mimeType.split('/')[1]||'jpg').replace(/\W.*$/,'');
+        const namen=new Set(_tbFotoListe(karte).map(function(x){return x.name;}));
+        const name=_mpFreierName(namen,_pamDateiname(f.mail.datum,hatEndung?b.name.slice(0,punkt):b.name,endung,{zeit:true}));
+        const res=await _driveUploadGeneric(_mpB64ZuBytes(b.b64.replace(/\s+/g,'')).buffer,name,b.mimeType,ziel);
+        if(!res||!res.id)throw new Error('Google Drive hat nichts abgelegt');
+        karte=_tbKarte(f.karteId)||karte;   // beim Hochladen kann die Karte auf- oder zugegangen sein
+        _pamFotoEintragen(karte,{driveId:res.id,name:res.name||name,mimeType:b.mimeType,caption:'',thumbnailLink:res.thumbnailLink||'',size:b.bytes,messageId:f.mail.mid||'',fromEmail:true});
+        ok++;karten.add(f.karteId);
+      }catch(e){offen++;fehler++;console.warn('[PAM] Bild aus dem Mailtext:',b.name,e);}
+    }
+    if(offen)continue;   // nicht alles angekommen: nichts merken
+    const karte=_tbKarte(f.karteId);
+    if(!karte)continue;
+    const nein=f.bilder.filter(function(b){return b.foto&&!b.an&&!b.schonDa;}).map(function(b){return b.bytes;});
+    _tbEintraege(karte,f.mail).forEach(function(e){
+      e.bilderGefragt=true;
+      if(nein.length)e.bilderNein=nein.slice();else delete e.bilderNein;
+    });
+    karten.add(f.karteId);
+  }
+  _tbSichern(karten,ok>0);
+  if(ok)showToast(ok===1?'✅ 1 Bild aus dem Mailtext liegt bei den Fotos':'✅ '+ok+' Bilder aus dem Mailtext liegen bei den Fotos','success',5000);
+  if(fehler)showToast('⚠ '+(fehler===1?'1 Bild konnte':fehler+' Bilder konnten')+' nicht abgelegt werden. Noch einmal über ⋯ → „Anhänge aus Mails nachholen“','error',9000);
+  if(!soll)showToast('Kein Bild übernommen. Später geht es über ⋯ → „Anhänge aus Mails nachholen“','info',6000);
+}
+function _tbSichern(karten,neueFotos){
+  let andere=false;
+  karten.forEach(function(id){
+    const karte=_tbKarte(id);
+    if(!karte)return;
+    if(typeof _emCurrentTask!=='undefined'&&karte===_emCurrentTask){
+      _emScheduleSave();
+      try{_emReloadMailList();_emUpdateTop2();}catch(e){console.warn('[PAM]',e);}
+    }else if(_pamKarteIstOffen(karte)){
+      if(neueFotos){
+        const s=document.getElementById('tFotoSect');
+        if(s&&!s.classList.contains('open'))s.classList.add('open');
+        try{renderFotoListDesktop();}catch(e){console.warn('[PAM]',e);}
+      }
+      scheduleTaskFieldSave();
+    }else andere=true;
+  });
+  if(andere){scheduleSave();if(neueFotos)try{render();}catch(e){console.warn('[PAM]',e);}}
+}
+
 // ══ b983 Teil B: „📎 Anhänge aus Mails nachholen" (⋯-Menü der Karte) ═══════
 // Teil A wirkt nur auf Mails, die NEU in den Verlauf kommen. Die Altlast bleibt: gemessen
 // am 09.09.2026 hatten 20 von 49 Karten mit abgelegten Mails NULL Dateien daraus.
@@ -45432,7 +45714,13 @@ async function _pamAnhaengeNachholen(){
   const _eoQuelle=(_pamKarteIstOffen(task)&&typeof taskEmailOriginals!=='undefined'&&Array.isArray(taskEmailOriginals)&&taskEmailOriginals.length)
     ?taskEmailOriginals:(task.emailOriginals||[]);
   const mails=_eoQuelle.filter(function(e){return e&&e.fileId&&!e.anhGeholt;});
-  if(!mails.length){
+  // Mails, deren Anhänge schon geholt sind, werden nur noch auf Bilder im Mailtext angesehen (auch nach „Keine übernehmen“)
+  const nurBilder=(typeof _tbAusMail==='function')?_eoQuelle.filter(function(e){return e&&e.fileId&&e.anhGeholt&&!/\.msg$/i.test(e.name||'');}):[];
+  let textFrage=false;
+  const textMelden=function(e,bilder){
+    if(typeof _tbAnmelden==='function'&&_tbAnmelden(task.id,bilder,{mid:e.messageId||'',fileId:e.fileId,von:e.sender||'',datum:e.date||'',fid:fid,immer:true}))textFrage=true;
+  };
+  if(!mails.length&&!nurBilder.length){
     showToast('ℹ Hier gibt es nichts nachzuholen – alle abgelegten Mails wurden bereits ausgepackt','info',5000);
     return;
   }
@@ -45442,7 +45730,8 @@ async function _pamAnhaengeNachholen(){
   let fid='';
   try{fid=(await _getOrCreateEmailFid(task,_fbFid))||_fbFid||'';}catch(e){fid=_fbFid||'';}
   let bilder=0,dateien=0,fehler=0,gelesen=0,schonDa=0;
-  if(typeof _mpFortschrittZeigen==='function')try{_mpFortschrittZeigen(mails.length,'📎 Anhänge werden nachgeholt…');}catch(e){}
+  if(typeof _mpFortschrittZeigen==='function')try{_mpFortschrittZeigen(mails.length+nurBilder.length,'📎 Anhänge werden nachgeholt…');}catch(e){}
+  if(typeof _tbLaufStart==='function')_tbLaufStart();   // erst nach der letzten Mail fragen, mit einem Fenster für alle
   for(const e of mails){
     try{
       if(typeof _mpFortschrittText==='function')try{_mpFortschrittText('„'+String(e.subject||e.name||'').substring(0,60)+'" wird gelesen…');}catch(_x){}
@@ -45456,6 +45745,7 @@ async function _pamAnhaengeNachholen(){
       const erg=await _pamAnhaengeAusEmlText(task,txt,e.messageId||'',fid);
       bilder+=erg.bilder;dateien+=erg.dateien;fehler+=erg.fehler;
       schonDa+=(erg&&erg.schonDa)||0;
+      textMelden(e,erg.textbilder);
       gelesen++;
       // ⛔ Marke NUR setzen, wenn die Mail wirklich gelesen wurde. Bei einem Drive-Fehler
       // bleibt sie offen, sonst wäre sie nach einem einzigen Netzhänger für immer erledigt.
@@ -45472,12 +45762,27 @@ async function _pamAnhaengeNachholen(){
       if(typeof _mpFortschrittSchritt==='function')try{_mpFortschrittSchritt();}catch(_x){}
     }catch(err){fehler++;console.warn('[b983] Nachholen „'+(e.name||'')+'":',err);}
   }
+  for(const e of nurBilder){
+    try{
+      if(typeof _mpFortschrittText==='function')try{_mpFortschrittText('„'+String(e.subject||e.name||'').substring(0,60)+'" – Bilder im Mailtext…');}catch(_x){}
+      const r=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(e.fileId)+'?alt=media',
+        {headers:{Authorization:'Bearer '+gdriveToken}});
+      if(!r.ok){fehler++;console.warn('[PAM] Drive HTTP '+r.status+' für '+(e.name||''));continue;}
+      textMelden(e,_tbAusMail(_parseEmlText(_smartDecodeEmlBuffer(await r.arrayBuffer()))));
+      if(typeof _mpFortschrittSchritt==='function')try{_mpFortschrittSchritt();}catch(_x){}
+    }catch(err){fehler++;console.warn('[PAM] Bilder im Mailtext „'+(e.name||'')+'":',err);}
+  }
+  if(typeof _tbLaufEnde==='function')_tbLaufEnde();
   if(typeof _mpFortschrittSchliessen==='function')try{_mpFortschrittSchliessen();}catch(e){}
   if(bilder||dateien){
     const t=[];
     if(bilder)t.push('🖼 '+bilder+' bei Bilder/Videos');
     if(dateien)t.push('📁 '+dateien+' Datei'+(dateien!==1?'en':'')+' → Dokumente');
     showToast('📎 Nachgeholt aus '+gelesen+' Mail'+(gelesen!==1?'s':'')+': '+t.join('  ·  '),'success',7000);
+  }else if(textFrage){
+    // Keine Meldung: gleich kommt das Auswahlfenster mit den Bildern aus dem Mailtext
+  }else if(!mails.length){
+    if(!fehler)showToast('ℹ Hier gibt es nichts nachzuholen – alle abgelegten Mails wurden bereits ausgepackt, im Mailtext steckt kein neues Foto','info',6000);
   }else if(schonDa){
     // Nichts Neues, aber nicht „keine Anhänge“: sie liegen schon an der Karte.
     showToast('ℹ '+gelesen+' Mail'+(gelesen!==1?'s':'')+' gelesen – '+(schonDa===1?'der Anhang liegt':'die '+schonDa+' Anhänge liegen')+' schon in der Karte, nichts doppelt abgelegt'+(fehler?' ('+fehler+' Fehler)':''),'info',6000);
@@ -45515,6 +45820,7 @@ async function _saveThreadMailsAsEml(task,threadMsgs,tokenType){
   if(!toSave.length)return 0;
   let _emlSaved=0;
   let _b983Bilder=0,_b983Dateien=0,_b983Fehler=0;   // b983: was aus den Mails geholt wurde
+  const _textbilder=[];   // Bilder im Mailtext: gefragt wird nach der Schleife, mit einem Fenster für alle Mails
   for(const m of toSave){
     try{
       const mid=m.messageId||m.internetMessageId||''; // einheitliche ID für diese Mail
@@ -45603,6 +45909,7 @@ async function _saveThreadMailsAsEml(task,threadMsgs,tokenType){
             const _erg=await _pamAnhaengeAusEmlText(task,_txt,mid,fid);
             // Marke am Eintrag: der Nachhol-Knopf (Teil B) überspringt, was hier schon lief.
             entry.anhGeholt=true;
+            if(_erg.textbilder)_textbilder.push({bilder:_erg.textbilder,mail:{mid:mid,fileId:entry.fileId,von:senderFull,datum:entry.date,fid:fid}});
             if(_erg.bilder||_erg.dateien){
               _b983Bilder+=_erg.bilder;_b983Dateien+=_erg.dateien;
             }
@@ -45626,6 +45933,7 @@ async function _saveThreadMailsAsEml(task,threadMsgs,tokenType){
     if(typeof _dokSyncOrdner==='function'){try{_dokSyncOrdner();}catch(e){}}
   }
   if(_b983Fehler)showToast('⚠ '+_b983Fehler+' Anhang/Anhänge aus dem Verlauf konnten nicht gespeichert werden (siehe Konsole)','warning',6000);
+  if(typeof _tbAnmelden==='function')_textbilder.forEach(function(x){_tbAnmelden(task.id,x.bilder,x.mail);});
   renderEmailSection();
   scheduleTaskFieldSave();
   return _emlSaved;
@@ -48017,6 +48325,7 @@ async function _outlookHolen(){
   const betreffTreffer=[];
   const fertig=[];   // b920: importierte Mails — weggeräumt wird erst nach dem Lauf, mit Nachweis
   const laufZeilen=[];   // b921: eine Zeile je Mail fürs Ergebnisfenster und den Verlauf
+  if(typeof _tbLaufStart==='function')_tbLaufStart();   // Bilder im Mailtext: erst ganz am Ende fragen, ein Fenster für alle Karten
   try{
     for(const z of zu){
       const zKonto=_olKonto(z.konto);   // b982: das Postfach dieser Zeile — gilt für Abruf, Lesen und Wegräumen
@@ -48154,6 +48463,7 @@ async function _outlookHolen(){
       betreffTreffer.slice(0,3).map(function(b){return '„'+b.task+'"';}).join(', '),'info',12000);
   }
   if(neu||angehaengt){try{render();}catch(e){}}
+  if(typeof _tbLaufEnde==='function')_tbLaufEnde();
 }
 
 // ── b918: Zuordnung Outlook-Ordner → Board/Spalte (⚙ Einstellungen) ────
@@ -66048,6 +66358,8 @@ async function _uploadEmailOriginal(file){
       url:'https://drive.google.com/file/d/'+result.id+'/view',
       uploadedAt:new Date().toLocaleDateString('de-DE')
     });
+    // Bilder im Mailtext: fragen. Erst hier, nachdem die Mail in der Liste steht – dort wird die Antwort gemerkt
+    if(isEml&&typeof _tbAusInfo==='function')_tbAusInfo((document.getElementById('taskId')||{}).value||'',{attachments:emlParsedAttachments,messageId:emailMeta.messageId,sender:emailMeta.sender,date:emailMeta.date},result.id,fid);
     // ── Auto-Kontakt: Absender eintragen wenn noch nicht in Kontakten vorhanden ──
     if(isEml&&emailMeta.sender){
       // Absender zuerst parsen
@@ -66396,10 +66708,12 @@ function _handleEmailOrigDrop(dt){
   // Ordner, öffneten sich mehrere Ordnernamen-Dialoge gleichzeitig (der letzte entfernte
   // das Overlay des vorherigen → Import hing) und es entstanden mehrere Ordnerbäume.
   (async function(){
+    if(typeof _tbLaufStart==='function')_tbLaufStart();   // mehrere Mails: danach nur ein Fenster für Bilder im Mailtext
     for(const f of files){
       try{await _uploadEmailOriginal(f);}
       catch(e){console.warn('[PTP] EML-Import:',f&&f.name,e);showToast('⚠ „'+(f&&f.name||'Datei')+'" konnte nicht abgelegt werden: '+(e&&e.message||e),'error',6000);}
     }
+    if(typeof _tbLaufEnde==='function')_tbLaufEnde();
   })();
 }
 function _handleEmailOrigSelect(evt){
@@ -78832,6 +79146,7 @@ async function _emUploadEmlForModal(file){
     }else{
       autoSave(); // Fenster wurde während des Uploads geschlossen – direkt am Live-Task gespeichert
     }
+    if(isEml&&typeof _tbAusInfo==='function')_tbAusInfo(t.id,{attachments:emlAtts,messageId:meta.messageId,sender:meta.sender,date:meta.date},fileId,fid);   // Bilder im Mailtext: fragen
     let _fazit='✅ "'+fname+'" gespeichert';
     if(_attOk)_fazit+=' · '+_attOk+' Anhang'+(_attOk!==1?'e':'');
     if(_attDa)_fazit+=' · '+_attDa+' lag'+(_attDa!==1?'en':'')+' schon an der Karte';
@@ -78845,7 +79160,9 @@ async function _emHandleEmlDrop(dt){
   if(!_emCurrentTask){showToast('⚠ Kein Task geöffnet','error',3000);return;}
   const files=[...(dt.files||[])].filter(function(f){return /\.(msg|eml)$/i.test(f.name);});
   if(!files.length){showToast('⚠ Keine .eml/.msg Datei erkannt','error',3000);return;}
-  for(const f of files)await _emUploadEmlForModal(f);
+  if(typeof _tbLaufStart==='function')_tbLaufStart();   // mehrere Mails: danach nur ein Fenster für Bilder im Mailtext
+  try{for(const f of files)await _emUploadEmlForModal(f);}
+  finally{if(typeof _tbLaufEnde==='function')_tbLaufEnde();}
 }
 function _emHandleEmlSelect(evt){
   const f=evt.target.files&&evt.target.files[0];
